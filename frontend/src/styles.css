@@ -1693,3 +1693,52 @@ textarea {
     width: 100%;
   }
 }
+
+/* Multi-Project Dashboard & Structured Governance Panels */
+.dashboard-container {
+  grid-column: 1 / -1;
+}
+
+.project-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: var(--sp-3);
+  margin-top: var(--sp-4);
+}
+
+.project-card {
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-page);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.project-card.is-current {
+  border-color: var(--brand);
+  box-shadow: var(--elev-1);
+}
+
+.project-card.is-archived {
+  opacity: 0.7;
+}
+
+.risk-dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 10px;
+  margin: 6px 0 0;
+  font-size: var(--fs-12);
+}
+
+.risk-dl dt {
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.risk-dl dd {
+  margin: 0;
+  color: var(--text-primary);
+}

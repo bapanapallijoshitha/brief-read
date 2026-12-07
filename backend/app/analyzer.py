@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 from typing import Dict, List, Optional, Tuple
 from .conflict_detector import detect_conflicts
+from .intelligence import build_risk_report, build_traceability
 from .lexicon import CORE_FIELDS_ORDER, FIELD_META
 from .llm_adapter import PROMPT_VERSION, extract_with_gemini
 from .normalizer import detect_language_notice, normalize_optional_text, normalize_text
@@ -450,6 +451,9 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
         reply_diff=reply_diff,
         spam_report=spam_report,
     )
+    reply_src_map: Dict[QuoteSource, str] = {src: txt for src, txt in named_replies if txt}
+    traceability = build_traceability(all_items, norm_request, reply_src_map, brief)
+    risk_report = build_risk_report(all_items, conflicts, red_flags, spam_report, questions)
 
     reply_summary: Optional[ReplySummaryStats] = None
     if has_replies:
@@ -500,6 +504,8 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
         reply_diff=reply_diff,
         red_flags=red_flags,
         spam_report=spam_report,
+        traceability=traceability,
+        risk_report=risk_report,
         readiness=readiness,
         verification=verification,
         evidence=evidence,
@@ -550,6 +556,14 @@ def recompute_from_edits(payload: RecomputeRequest) -> AnalyzeResponse:
     readiness = compute_readiness_score(
         payload.items, conflicts, payload.red_flags, spam_report=spam_rep
     )
+    rep_src_map: Dict[QuoteSource, str] = {}
+    if norm_replies:
+        for i, rt in enumerate(norm_replies):
+            rep_src_map[(["reply_1", "reply_2", "reply_3"][i])] = rt  # type: ignore[index]
+    elif norm_reply:
+        rep_src_map["reply"] = norm_reply
+    traceability = build_traceability(payload.items, norm_request, rep_src_map, brief)
+    risk_report = build_risk_report(payload.items, conflicts, payload.red_flags, spam_rep, questions)
 
     non_missing = [it for it in payload.items if it.status != "missing"]
     evidence = EvidenceSummary(
@@ -579,6 +593,8 @@ def recompute_from_edits(payload: RecomputeRequest) -> AnalyzeResponse:
         reply_diff=reply_diff,
         red_flags=payload.red_flags,
         spam_report=spam_rep,
+        traceability=traceability,
+        risk_report=risk_report,
         readiness=readiness,
         verification=payload.verification or VerificationStats(),
         evidence=evidence,

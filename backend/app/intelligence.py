@@ -1,0 +1,526 @@
+from __future__ import annotations
+
+import re
+from typing import Dict, List, Optional, Tuple
+from .lexicon import FIELD_META
+from .schemas import (
+    BriefField,
+    ConflictItem,
+    FieldName,
+    ItemStatus,
+    QualityCategoryScore,
+    QuestionCategoryGroup,
+    QuestionItem,
+    QuoteSource,
+    RedFlag,
+    ReviewItem,
+    RiskItem,
+    RiskLevel,
+    RiskReport,
+    SpamReport,
+    TraceabilityEntry,
+    UserReviewState,
+    VerificationState,
+)
+
+_QUESTION_CATEGORY_LABELS: Dict[QuestionCategoryGroup, str] = {
+    "must_answer": "Must answer before development",
+    "technical": "Technical clarification",
+    "design": "Design clarification",
+    "business": "Business clarification",
+    "optional": "Optional preferences",
+}
+
+_IMPACT_BY_FIELD: Dict[str, Tuple[List[str], str, str, str]] = {
+    "project_type": (
+        ["delivery", "scope_creep", "technical"],
+        "Without a clear deliverable format, architecture and tooling cannot be scoped.",
+        "Building the wrong artifact (e.g. website instead of native mobile app) causes a full restart.",
+        "Confirm the exact deliverable format before starting estimation or design.",
+    ),
+    "pages_or_scope": (
+        ["delivery", "cost", "deadline", "scope_creep"],
+        "Page or screen count directly drives design, build hours, and QA effort.",
+        "Open-ended scope causes unexpected multi-week delays and unpaid extra work.",
+        "Get a concrete list of pages, screens, or deliverables in v1.",
+    ),
+    "features": (
+        ["delivery", "cost", "technical", "misunderstanding"],
+        "Functional behavior determines backend, database, auth, and third-party integration effort.",
+        "Client expectations and delivered functionality will diverge during review.",
+        "List every required v1 action and confirm whether negated items are out of scope.",
+    ),
+    "deadline": (
+        ["deadline", "delivery", "cost"],
+        "Launch date sets team capacity, sprint pacing, and whether rush fees apply.",
+        "Unstated or urgent phrases like 'ASAP' create missed-deadline disputes.",
+        "Confirm an exact calendar target date and external launch driver.",
+    ),
+    "content_owner": (
+        ["deadline", "delivery", "misunderstanding"],
+        "Waiting on copy, photos, or brand assets is the #1 blocker in client delivery.",
+        "Development stalls near launch or forces extra copywriting/sourcing work.",
+        "Agree upfront who writes copy, provides images, and supplies final assets.",
+    ),
+    "budget": (
+        ["cost", "scope_creep", "misunderstanding"],
+        "Budget sets the realistic quality bar, tech choices, and feature boundaries.",
+        "Hours may go into a proposal the client cannot afford, or cheap expectations clash with effort.",
+        "Confirm a numeric budget range or cap before preparing the formal quote.",
+    ),
+    "visual_style": (
+        ["misunderstanding", "scope_creep", "delivery"],
+        "Adjectives like 'modern' or 'sleek' mean completely different layouts to different clients.",
+        "Design concepts risk rejection cycles and extra unpaid visual redesigns.",
+        "Collect 1-2 concrete reference URLs, apps, or brand guidelines.",
+    ),
+    "revisions": (
+        ["cost", "deadline", "scope_creep"],
+        "Revision limits protect both timelines and fixed-price profitability.",
+        "Unlimited or open-ended tweaks can keep a project open indefinitely.",
+        "Cap included revision rounds (e.g. 2 rounds) and specify extra-round rates.",
+    ),
+    "definition_of_done": (
+        ["delivery", "technical", "misunderstanding"],
+        "Handoff criteria define when final sign-off and final payment occur.",
+        "Unsettled hosting/source expectations cause post-completion disputes.",
+        "Agree exact handoff criteria (live domain deploy, source files, test coverage).",
+    ),
+    "platform_or_stack": (
+        ["technical", "cost", "delivery"],
+        "Tech stack dictates maintainability, hosting costs, and third-party compatibility.",
+        "Conflicting stack assumptions can force costly mid-build rewrites.",
+        "Confirm preferred framework, CMS, or target platforms (iOS/Android/Web).",
+    ),
+}
+
+
+def extract_enclosing_sentence(text: str, start: int, end: int) -> str:
+    """Return the exact enclosing sentence containing [start:end] from source text."""
+    if not text or start < 0 or end > len(text) or start >= end:
+        return ""
+    seps = {".", "!", "?", "\n"}
+    s_idx = 0
+    for i in range(start - 1, -1, -1):
+        if text[i] in seps:
+            s_idx = i + 1
+            break
+    e_idx = len(text)
+    for i in range(end, len(text)):
+        if text[i] in seps:
+            e_idx = i + 1
+            break
+    return text[s_idx:e_idx].strip()
+
+
+def build_traceability(
+    items: List[ReviewItem],
+    request_text: str,
+    reply_sources: Dict[QuoteSource, str],
+    brief: List[BriefField],
+) -> List[TraceabilityEntry]:
+    """Build complete per-requirement traceability records anchored to exact source sentences."""
+    brief_map: Dict[str, BriefField] = {bf.field: bf for bf in brief}
+    all_texts: Dict[QuoteSource, str] = {"request": request_text, **reply_sources}
+    entries: List[TraceabilityEntry] = []
+
+    for it in items:
+        src: Optional[QuoteSource] = it.quote_span.source if it.quote_span else None
+        src_text = all_texts.get(src, request_text) if src else ""
+
+        if it.quote_span and src_text:
+            orig_sentence = extract_enclosing_sentence(
+                src_text, it.quote_span.start, it.quote_span.end
+            ) or it.quote or ""
+        elif it.quote:
+            orig_sentence = it.quote
+        else:
+            orig_sentence = "Not stated in client message"
+
+        if it.status == "missing":
+            ver_status: VerificationState = "not_stated"
+        elif it.superseded_by is not None:
+            ver_status = "superseded"
+        elif it.display_status == "needs_check" or it.disagreement:
+            ver_status = "conflict_or_disagreement"
+        elif it.detected_by == "user" or it.source == "user":
+            ver_status = "user_verified"
+        else:
+            ver_status = "verified_quote"
+
+        if it.detected_by == "user" or it.source == "user":
+            usr_status: UserReviewState = (
+                "confirmed_by_user" if it.status == "confirmed" else "edited_by_user"
+            )
+        elif it.needs_user_check or it.status in ("unclear", "missing") or it.display_status == "needs_check":
+            usr_status = "pending_review"
+        else:
+            usr_status = "verified_auto"
+
+        bf = brief_map.get(it.field)
+        if it.superseded_by:
+            final_dec = f"Superseded ({it.note or 'replaced by newer wording'})"
+        elif it.resolved_by_reply:
+            final_dec = bf.value if (bf and bf.value) else "Resolved by client reply"
+        elif it.is_context:
+            final_dec = f"Context only: {it.quote or it.summary}"
+        elif bf and bf.value.strip():
+            final_dec = bf.value.strip()
+        elif bf and bf.unclear_hint:
+            final_dec = f"To be confirmed — {bf.unclear_hint}"
+        else:
+            final_dec = "Pending client confirmation"
+
+        rationale = (
+            it.conflict_reason
+            or it.note
+            or ("Explicit verbatim evidence matched rule." if it.status == "confirmed" else "Needs confirmation.")
+        )
+
+        entries.append(
+            TraceabilityEntry(
+                id=f"tr-{it.id}",
+                item_id=it.id,
+                field=it.field,
+                field_label=it.field_label,
+                original_sentence=orig_sentence,
+                extracted_requirement=it.summary,
+                classification=it.status,
+                supporting_evidence=it.quote,
+                source=src,
+                span_start=it.quote_span.start if it.quote_span else None,
+                span_end=it.quote_span.end if it.quote_span else None,
+                verification_status=ver_status,
+                user_review_status=usr_status,
+                final_decision=final_dec,
+                rationale=rationale,
+            )
+        )
+    return entries
+
+
+def build_risk_report(
+    items: List[ReviewItem],
+    conflicts: List[ConflictItem],
+    red_flags: List[RedFlag],
+    spam_report: SpamReport,
+    questions: List[QuestionItem],
+) -> RiskReport:
+    """Assess unresolved requirements, conflicts, red flags, and spam across 6 impact dimensions."""
+    q_by_field: Dict[str, str] = {}
+    for q in questions:
+        q_by_field.setdefault(q.field, q.id)
+
+    risks: List[RiskItem] = []
+
+    # 1. Conflicts -> Critical risks
+    for c in conflicts:
+        risks.append(
+            RiskItem(
+                id=f"risk-{c.id}",
+                title=f"Contradictory {c.field_label.lower()}",
+                field=c.field,
+                field_label=c.field_label,
+                severity="critical",
+                impact_areas=["delivery", "cost", "deadline", "misunderstanding"],
+                quote=f'"{c.quote_a}" vs "{c.quote_b}"',
+                source=c.span_a.source,
+                what_is_missing_or_unclear=c.summary,
+                why_important="Conflicting statements cannot both be true during implementation.",
+                potential_consequence="Team may build the wrong scope or deliver on an impossible schedule.",
+                recommended_action=f'Ask the client to confirm "{c.quote_a}" vs "{c.quote_b}" before kickoff.',
+                related_question_id=f"q-{c.id}",
+            )
+        )
+
+    # 2. Spam / Scam signals -> Critical / High
+    for idx, sig in enumerate(spam_report.signals, start=1):
+        sev: RiskLevel = "critical" if sig.severity == "serious" else "high"
+        risks.append(
+            RiskItem(
+                id=f"risk-spam-{idx}",
+                title=f"Suspicious sender signal ({sig.category.replace('_', ' ')})",
+                field="spam_risk",
+                field_label="Sender safety",
+                severity=sev,
+                impact_areas=["cost", "misunderstanding"],
+                quote=sig.quote,
+                source=sig.quote_span.source,
+                what_is_missing_or_unclear=f'Message contains suspicious phrase "{sig.quote}".',
+                why_important=sig.reason,
+                potential_consequence="High risk of check/overpayment fraud, phishing, or wasted effort.",
+                recommended_action="Do not click untrusted links or accept check overpayments; verify identity independently.",
+            )
+        )
+
+    # 3. Red flags -> Critical or High
+    for idx, rf in enumerate(red_flags, start=1):
+        sev = "critical" if rf.severity == "serious" else "high"
+        rf_field = rf.field or "features"
+        meta = FIELD_META[rf_field]
+        areas, why_imp, conseq, action = _IMPACT_BY_FIELD.get(
+            rf_field,
+            (
+                ["scope_creep", "cost"],
+                rf.reason,
+                "Scope creep and disputed expectations after work begins.",
+                "Lock concrete boundaries before quoting.",
+            ),
+        )
+        risks.append(
+            RiskItem(
+                id=f"risk-rf-{idx}",
+                title=f"Commercial/scope red flag: \"{rf.phrase}\"",
+                field=rf_field,
+                field_label=meta.label,
+                severity=sev,
+                impact_areas=areas,
+                quote=rf.phrase,
+                source=rf.quote_span.source,
+                what_is_missing_or_unclear=f'Open-ended or risky phrase "{rf.phrase}" ({rf.reason})',
+                why_important=why_imp,
+                potential_consequence=conseq,
+                recommended_action=action,
+                related_question_id=rf.related_question_id or q_by_field.get(rf_field),
+            )
+        )
+
+    # 4. Active Missing & Unclear items (dedup by field)
+    confirmed_fields = {
+        it.field
+        for it in items
+        if it.superseded_by is None
+        and not it.resolved_by_reply
+        and it.status == "confirmed"
+        and not it.negation_detected
+        and it.display_status != "needs_check"
+    }
+    seen_fields: set[str] = {c.field for c in conflicts}
+    high_fields = {"project_type", "pages_or_scope", "features", "deadline", "content_owner"}
+    medium_fields = {"budget", "visual_style", "definition_of_done", "platform_or_stack", "integrations"}
+
+    for it in items:
+        if it.superseded_by is not None or it.resolved_by_reply or it.is_context:
+            continue
+        if it.status == "confirmed" and not it.negation_detected and it.display_status != "needs_check":
+            continue
+        if it.field in confirmed_fields and not it.negation_detected and not it.disagreement:
+            continue
+        if it.field in seen_fields:
+            continue
+        seen_fields.add(it.field)
+
+        # Skip duplicating a red-flag item already added cleanly for exact quote
+        if it.quote and any(
+            r.field == it.field and r.quote and it.quote.lower() in r.quote.lower()
+            for r in risks
+        ):
+            continue
+
+        if it.negation_detected or it.disagreement or it.field in high_fields:
+            sev = "high"
+        elif it.field in medium_fields:
+            sev = "medium"
+        else:
+            sev = "low"
+
+        areas, why_imp, conseq, action = _IMPACT_BY_FIELD.get(
+            it.field,
+            (
+                ["delivery", "misunderstanding"],
+                "Clear expectations help keep the quote accurate.",
+                "Ambiguity may require re-scoping later.",
+                f"Confirm {it.field_label.lower()} with the client.",
+            ),
+        )
+        what_txt = (
+            f'Client wrote "{it.quote}" ({it.note or "subjective or ambiguous"})'
+            if it.quote
+            else (it.note or f"{it.field_label} was not mentioned in the client request.")
+        )
+        risks.append(
+            RiskItem(
+                id=f"risk-{it.id}",
+                title=f"{it.field_label} — {'negated/excluded' if it.negation_detected else it.status}",
+                field=it.field,
+                field_label=it.field_label,
+                severity=sev,
+                impact_areas=areas,
+                quote=it.quote,
+                source=it.quote_span.source if it.quote_span else None,
+                what_is_missing_or_unclear=what_txt,
+                why_important=why_imp,
+                potential_consequence=conseq,
+                recommended_action=action,
+                related_question_id=q_by_field.get(it.field),
+            )
+        )
+
+    sev_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    risks.sort(key=lambda r: sev_rank.get(r.severity, 3))
+
+    crit_cnt = sum(1 for r in risks if r.severity == "critical")
+    high_cnt = sum(1 for r in risks if r.severity == "high")
+    med_cnt = sum(1 for r in risks if r.severity == "medium")
+    low_cnt = sum(1 for r in risks if r.severity == "low")
+
+    overall: RiskLevel = (
+        "critical"
+        if crit_cnt > 0
+        else "high"
+        if high_cnt > 0
+        else "medium"
+        if med_cnt > 0
+        else "low"
+    )
+    if not risks:
+        summary = "Low risk — core scope, responsibilities, and constraints are verified."
+    else:
+        parts = []
+        if crit_cnt:
+            parts.append(f"{crit_cnt} critical")
+        if high_cnt:
+            parts.append(f"{high_cnt} high")
+        if med_cnt:
+            parts.append(f"{med_cnt} medium")
+        if low_cnt:
+            parts.append(f"{low_cnt} low")
+        summary = f"Overall {overall} risk ({', '.join(parts)}) across {len(risks)} unresolved item{'s' if len(risks) != 1 else ''}."
+
+    return RiskReport(
+        overall_risk=overall,
+        critical_count=crit_cnt,
+        high_count=high_cnt,
+        medium_count=med_cnt,
+        low_count=low_cnt,
+        summary=summary,
+        items=risks,
+    )
+
+
+def enrich_questions_2_0(questions: List[QuestionItem]) -> None:
+    """Assign 5 semantic Smart Question Generator 2.0 categories, related requirement, and potential impact."""
+    for q in questions:
+        cat: QuestionCategoryGroup
+        if q.id.startswith("q-conflict") or q.id.startswith("q-corr") or q.id.startswith("q-rf-") or q.priority == "high" and q.field in ("pages_or_scope", "project_type"):
+            cat = "must_answer"
+        elif q.field == "visual_style":
+            cat = "design"
+        elif q.field in ("platform_or_stack", "hosting_or_deployment", "integrations", "definition_of_done") or (
+            q.field == "features" and q.basis_quote and any(k in q.basis_quote.lower() for k in ("uber", "api", "login", "account", "payment"))
+        ):
+            cat = "technical"
+        elif q.field in ("budget", "deadline", "content_owner", "revisions"):
+            cat = "business" if q.priority != "low" else "optional"
+        elif q.priority == "low":
+            cat = "optional"
+        elif q.field == "features":
+            cat = "must_answer"
+        else:
+            cat = "business"
+
+        q.category_group = cat
+        q.category_label = _QUESTION_CATEGORY_LABELS[cat]
+        q.related_requirement = (
+            f'{q.field_label}: "{q.basis_quote}"' if q.basis_quote else q.field_label
+        )
+        _areas, _why, conseq, _act = _IMPACT_BY_FIELD.get(
+            q.field,
+            (["delivery"], "", "Scope or schedule ambiguity if left unanswered.", ""),
+        )
+        q.potential_impact = conseq
+
+
+def compute_quality_categories(
+    items: List[ReviewItem],
+    conflicts: List[ConflictItem],
+) -> Tuple[List[QualityCategoryScore], List[str], List[str], List[str]]:
+    """
+    Compute 5 evidence-backed quality categories totaling 100 pts:
+    Requirements clarity (25), Deliverables completeness (25), Timeline clarity (20),
+    Technical specifications (15), Responsibilities (15).
+    """
+    status_by_field: Dict[str, ItemStatus] = {}
+    quote_by_field: Dict[str, str] = {}
+    for it in items:
+        if it.is_context or it.category == "context" or it.superseded_by is not None or it.resolved_by_reply:
+            continue
+        eff: ItemStatus = "unclear" if it.display_status == "needs_check" else it.status
+        cur = status_by_field.get(it.field)
+        if eff == "confirmed" and not it.negation_detected:
+            status_by_field[it.field] = "confirmed"
+            if it.quote:
+                quote_by_field[it.field] = it.quote
+        elif eff == "unclear" and cur != "confirmed":
+            status_by_field[it.field] = "unclear"
+            if it.quote and it.field not in quote_by_field:
+                quote_by_field[it.field] = it.quote
+        elif cur is None:
+            status_by_field[it.field] = eff
+
+    def _avg_ratio(fields: List[FieldName], default_if_absent: float = 0.0) -> Tuple[float, List[str], List[str]]:
+        ratios: List[float] = []
+        miss: List[str] = []
+        uncl: List[str] = []
+        for f in fields:
+            st = status_by_field.get(f)
+            lbl = FIELD_META[f].label
+            if st == "confirmed":
+                ratios.append(1.0)
+            elif st == "unclear":
+                ratios.append(0.4)
+                q = quote_by_field.get(f)
+                uncl.append(f'{lbl} ("{q}")' if q else lbl)
+            elif st == "missing":
+                ratios.append(0.0)
+                miss.append(lbl)
+            else:
+                ratios.append(default_if_absent)
+        avg = sum(ratios) / len(ratios) if ratios else 0.0
+        return avg, miss, uncl
+
+    specs: List[Tuple[str, str, int, List[FieldName], str]] = [
+        ("requirements_clarity", "Requirements clarity", 25, ["features", "visual_style"], "Confirm required v1 features and share style examples."),
+        ("deliverables_completeness", "Deliverables completeness", 25, ["project_type", "pages_or_scope"], "Confirm deliverable format and exact page/screen list."),
+        ("timeline_clarity", "Timeline clarity", 20, ["deadline", "revisions"], "Agree an exact delivery date and revision round cap."),
+        ("technical_specifications", "Technical specifications", 15, ["platform_or_stack", "definition_of_done", "hosting_or_deployment", "integrations"], "Specify preferred stack/platform, hosting target, and handoff criteria."),
+        ("responsibilities", "Responsibilities", 15, ["content_owner", "budget"], "Confirm who supplies text/assets and the target budget range."),
+    ]
+
+    categories: List[QualityCategoryScore] = []
+    all_missing: List[str] = []
+    all_unclear: List[str] = []
+    all_suggestions: List[str] = []
+
+    conflict_fields = {c.field for c in conflicts}
+    for cat_key, label, weight, f_list, tip in specs:
+        ratio, miss, uncl = _avg_ratio(f_list, default_if_absent=0.0)
+        # Apply conflict clarity deduction only when conflict affects this category
+        if conflict_fields & set(f_list):
+            ratio = max(0.0, ratio - 0.25)
+        earned = round(weight * ratio, 1)
+        st: ItemStatus = "confirmed" if ratio >= 0.85 else "unclear" if ratio > 0.0 else "missing"
+        pct = round((earned / weight) * 100)
+        expl = f"{earned:g}/{weight} pts ({pct}%) based strictly on verified client quotes."
+        if conflict_fields & set(f_list):
+            expl += " Reduced by unresolved conflict."
+        categories.append(
+            QualityCategoryScore(
+                category=cat_key,
+                label=label,
+                weight=weight,
+                earned=earned,
+                status=st,
+                explanation=expl,
+                impact_summary=f"Accounts for {weight}% of total brief quality.",
+                missing_items=miss,
+                unclear_items=uncl,
+                suggestion=tip if st != "confirmed" else None,
+            )
+        )
+        all_missing.extend(miss)
+        all_unclear.extend(uncl)
+        if st != "confirmed":
+            all_suggestions.append(tip)
+
+    return categories, all_missing, all_unclear, all_suggestions

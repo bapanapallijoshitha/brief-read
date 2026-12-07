@@ -127,6 +127,13 @@ export interface ChecklistItem {
   impact?: "high" | "medium" | "low" | null;
 }
 
+export type QuestionCategoryGroup =
+  | "must_answer"
+  | "technical"
+  | "design"
+  | "business"
+  | "optional";
+
 export interface QuestionItem {
   id: string;
   field: string;
@@ -139,6 +146,10 @@ export interface QuestionItem {
   answered_by_reply: boolean;
   resolved_quote?: string | null;
   resolved_source?: QuoteSource | null;
+  category_group?: QuestionCategoryGroup;
+  category_label?: string;
+  related_requirement?: string | null;
+  potential_impact?: string | null;
 }
 
 export interface QuestionTemplateParts {
@@ -214,6 +225,19 @@ export interface ReadinessBreakdownItem {
   status: ItemStatus;
 }
 
+export interface QualityCategoryScore {
+  category: string;
+  label: string;
+  weight: number;
+  earned: number;
+  status: ItemStatus;
+  explanation: string;
+  impact_summary: string;
+  missing_items: string[];
+  unclear_items: string[];
+  suggestion?: string | null;
+}
+
 export interface ReadinessScore {
   score: number;
   max_score: number;
@@ -221,6 +245,10 @@ export interface ReadinessScore {
   formula_summary: string;
   penalties: string[];
   breakdown: ReadinessBreakdownItem[];
+  quality_categories?: QualityCategoryScore[];
+  missing_summary?: string[];
+  unclear_summary?: string[];
+  suggestions?: string[];
   previous_score?: number | null;
   score_delta?: number | null;
   delta_summary?: string | null;
@@ -255,6 +283,63 @@ export interface LanguageNotice {
   message: string | null;
 }
 
+export type RiskLevel = "critical" | "high" | "medium" | "low";
+export type VerificationState =
+  | "verified_quote"
+  | "not_stated"
+  | "conflict_or_disagreement"
+  | "superseded"
+  | "user_verified";
+export type UserReviewState =
+  | "confirmed_by_user"
+  | "edited_by_user"
+  | "pending_review"
+  | "verified_auto";
+
+export interface TraceabilityEntry {
+  id: string;
+  item_id: string;
+  field: string;
+  field_label: string;
+  original_sentence: string;
+  extracted_requirement: string;
+  classification: ItemStatus;
+  supporting_evidence: string | null;
+  source: QuoteSource | null;
+  span_start: number | null;
+  span_end: number | null;
+  verification_status: VerificationState;
+  user_review_status: UserReviewState;
+  final_decision: string;
+  rationale: string;
+}
+
+export interface RiskItem {
+  id: string;
+  title: string;
+  field: string;
+  field_label: string;
+  severity: RiskLevel;
+  impact_areas: string[];
+  quote: string | null;
+  source: QuoteSource | null;
+  what_is_missing_or_unclear: string;
+  why_important: string;
+  potential_consequence: string;
+  recommended_action: string;
+  related_question_id: string | null;
+}
+
+export interface RiskReport {
+  overall_risk: RiskLevel;
+  critical_count: number;
+  high_count: number;
+  medium_count: number;
+  low_count: number;
+  summary: string;
+  items: RiskItem[];
+}
+
 export interface AnalyzeResponse {
   normalized_request: string;
   normalized_reply: string | null;
@@ -271,6 +356,8 @@ export interface AnalyzeResponse {
   reply_diff: ReplyDiffRow[];
   red_flags: RedFlag[];
   spam_report?: SpamReport;
+  traceability?: TraceabilityEntry[];
+  risk_report?: RiskReport;
   readiness: ReadinessScore;
   verification: VerificationStats;
   evidence?: EvidenceSummary;
@@ -289,16 +376,31 @@ export interface SamplePreset {
 }
 
 export type ScopeClassification = "in_scope" | "new_item" | "changes_existing" | "unclear";
+export type ChangeImpactCategory =
+  | "in_scope"
+  | "new_requirement"
+  | "modified_requirement"
+  | "removed_requirement"
+  | "unclear_change";
 
 export interface ScopeCheckItem {
   id: string;
   field: string;
   field_label: string;
   classification: ScopeClassification;
+  change_category?: ChangeImpactCategory;
   quote: string;
   quote_span: QuoteSpan;
   related_brief_field: string | null;
   related_existing_value: string | null;
+  previous_requirement?: string | null;
+  updated_requirement?: string | null;
+  exact_change?: string;
+  change_reason?: string | null;
+  deliverable_impact?: string;
+  suggested_cost_impact?: string | null;
+  suggested_timeline_impact?: string | null;
+  affected_tasks?: string[];
   suggested_response: string;
   reason_code?: ReasonCode | null;
 }
@@ -310,9 +412,53 @@ export interface ScopeCheckResponse {
   in_scope_count: number;
   new_item_count: number;
   changes_existing_count: number;
+  removed_count?: number;
   unclear_count: number;
+  overall_impact_summary?: string;
   suggested_reply: string;
   request_id?: string | null;
+}
+
+export type ApprovalStatus = "draft" | "approved" | "changes_requested" | "rejected";
+
+export interface ApprovalRecord {
+  id: string;
+  version: string;
+  status: ApprovalStatus;
+  actedAt: string;
+  reviewerName: string;
+  note: string;
+  readinessScore: number;
+  briefSnapshot: BriefField[];
+}
+
+export interface ScopeChangeHistoryEntry {
+  id: string;
+  checkedAt: string;
+  message: string;
+  baselineVersion: string;
+  response: ScopeCheckResponse;
+}
+
+export interface ProjectWorkspace {
+  id: string;
+  name: string;
+  clientName: string;
+  yourName: string;
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+  requestText: string;
+  replies: string[];
+  analysis: AnalyzeResponse | null;
+  editableBrief: BriefField[];
+  editableChecklist: ChecklistItem[];
+  checkedChecklistMap: Record<string, boolean>;
+  editableQuestions: QuestionItem[];
+  approvalStatus: ApprovalStatus;
+  approvalHistory: ApprovalRecord[];
+  versions: BriefVersionEntry[];
+  scopeChanges: ScopeChangeHistoryEntry[];
 }
 
 export interface ApprovedBriefLock {

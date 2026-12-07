@@ -12,6 +12,7 @@ import {
   GitCompare,
   HelpCircle,
   Info,
+  LayoutGrid,
   Lock,
   MoreHorizontal,
   Printer,
@@ -35,7 +36,14 @@ import {
 } from "./api";
 import { CopyButton } from "./components/CopyButton";
 import { HighlightedText } from "./components/HighlightedText";
+import { ProjectDashboard } from "./components/ProjectDashboard";
 import { ThemeToggle } from "./components/ThemeToggle";
+import {
+  ClientApprovalPanel,
+  RiskAssessmentPanel,
+  ScopeChangeManagementPanel,
+  TraceabilityPanel,
+} from "./components/WorkspacePanels";
 import {
   Badge,
   Button,
@@ -53,29 +61,153 @@ import {
 } from "./components/ui";
 import type {
   AnalyzeResponse,
+  ApprovalRecord,
+  ApprovalStatus,
   ApprovedBriefLock,
   BriefField,
   BriefVersionEntry,
   ChecklistItem,
   ItemStatus,
+  ProjectWorkspace,
+  QuestionCategoryGroup,
   QuestionItem,
   ReviewItem,
+  ScopeChangeHistoryEntry,
   ScopeCheckResponse,
 } from "./types";
 
-type TabId = "questions" | "review" | "brief" | "checklist";
-type MobileSegment = "input" | "review" | "questions" | "brief" | "checklist";
+type TabId =
+  | "questions"
+  | "review"
+  | "traceability"
+  | "brief"
+  | "risk"
+  | "approval"
+  | "versions"
+  | "scope"
+  | "checklist";
+type MobileSegment =
+  | "input"
+  | "questions"
+  | "review"
+  | "traceability"
+  | "brief"
+  | "risk"
+  | "approval"
+  | "versions"
+  | "scope"
+  | "checklist";
 type ReviewFilter = "all" | "red_flags" | "needs_check" | "unclear" | "confirmed" | "superseded" | "missing" | "changed";
+
+const QUESTION_CATEGORY_ORDER: QuestionCategoryGroup[] = [
+  "must_answer",
+  "technical",
+  "design",
+  "business",
+  "optional",
+];
+
+const QUESTION_CATEGORY_TITLES: Record<QuestionCategoryGroup, string> = {
+  must_answer: "Must answer before development",
+  technical: "Technical clarification",
+  design: "Design clarification",
+  business: "Business clarification",
+  optional: "Optional preferences",
+};
 
 const DRAFT_KEY = "briefready-draft-v1";
 const LOCKED_BRIEF_KEY = "briefready-approved-brief-v1";
 const VERSIONS_KEY = "briefready-versions-v1";
+const WORKSPACES_KEY = "briefready-workspaces-v1";
+const ACTIVE_WORKSPACE_KEY = "briefready-active-workspace-v1";
 const CHECKLIST_TICKS_KEY = "briefready-checklist-ticks-v1";
 const NAMES_KEY = "briefready-names-v1";
 const TOUR_DONE_KEY = "briefready-tour-done-v1";
 const LEGEND_SEEN_KEY = "briefready-legend-seen-v1";
 const DISMISSED_NOTICE_KEY = "briefready-dismissed-notice-v1";
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
+
+function createBlankProjectWorkspace(name = "Project 1", cName = ""): ProjectWorkspace {
+  const now = new Date().toISOString();
+  const rand = Math.random().toString(36).slice(2, 7);
+  return {
+    id: `proj-${Date.now()}-${rand}`,
+    name: name.trim() || "Untitled Project",
+    clientName: cName.trim(),
+    yourName: "",
+    archived: false,
+    createdAt: now,
+    updatedAt: now,
+    requestText: "",
+    replies: [""],
+    analysis: null,
+    editableBrief: [],
+    editableChecklist: [],
+    checkedChecklistMap: {},
+    editableQuestions: [],
+    versions: [],
+    approvalStatus: "draft",
+    approvalHistory: [],
+    scopeChanges: [],
+  };
+}
+
+function deriveLockedFromHistory(history: ApprovalRecord[]): ApprovedBriefLock | null {
+  const latestApproved = history.find((rec) => rec.status === "approved");
+  if (!latestApproved) return null;
+  return {
+    version: latestApproved.version,
+    lockedAt: latestApproved.actedAt,
+    brief: latestApproved.briefSnapshot,
+  };
+}
+
+function loadInitialWorkspaces(legacyDraft: StoredDraft): {
+  projects: ProjectWorkspace[];
+  activeId: string;
+} {
+  try {
+    const raw = localStorage.getItem(WORKSPACES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as ProjectWorkspace[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const savedActive = localStorage.getItem(ACTIVE_WORKSPACE_KEY);
+        const active = parsed.find((p) => p.id === savedActive) ?? parsed[0];
+        return { projects: parsed, activeId: active.id };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const initial = createBlankProjectWorkspace("Primary Project", "");
+  initial.id = "proj-default";
+  initial.requestText = legacyDraft.requestText;
+  initial.replies = legacyDraft.replies;
+  try {
+    const rawLock = localStorage.getItem(LOCKED_BRIEF_KEY);
+    if (rawLock) {
+      const parsedLock = JSON.parse(rawLock) as ApprovedBriefLock;
+      initial.approvalStatus = "approved";
+      initial.approvalHistory = [
+        {
+          id: "appr-migrated",
+          version: parsedLock.version || "v1",
+          status: "approved",
+          actedAt: parsedLock.lockedAt || new Date().toISOString(),
+          reviewerName: "Client",
+          note: "Migrated approved brief",
+          readinessScore: 0,
+          briefSnapshot: parsedLock.brief || [],
+        },
+      ];
+    }
+    const rawVers = localStorage.getItem(VERSIONS_KEY);
+    if (rawVers) initial.versions = JSON.parse(rawVers) as BriefVersionEntry[];
+  } catch {
+    // ignore
+  }
+  return { projects: [initial], activeId: initial.id };
+}
 
 interface StoredDraft {
   hasSavedDraft: boolean;
@@ -189,8 +321,18 @@ function formatErrorGuidance(err: unknown): {
 
 export default function App() {
   const initial = loadDraft();
-  const [requestText, setRequestText] = useState(initial.requestText);
-  const [replies, setReplies] = useState<string[]>(initial.replies);
+  const initialWsBundle = useMemo(() => loadInitialWorkspaces(initial), []);
+  const initialActiveProj =
+    initialWsBundle.projects.find((p) => p.id === initialWsBundle.activeId) ?? initialWsBundle.projects[0];
+
+  const [projects, setProjects] = useState<ProjectWorkspace[]>(initialWsBundle.projects);
+  const [activeProjectId, setActiveProjectId] = useState<string>(initialActiveProj.id);
+  const [viewMode, setViewMode] = useState<"workspace" | "dashboard">("workspace");
+
+  const [requestText, setRequestText] = useState(initialActiveProj.requestText || initial.requestText);
+  const [replies, setReplies] = useState<string[]>(
+    initialActiveProj.replies?.length ? initialActiveProj.replies : initial.replies
+  );
   const [useLlm, setUseLlm] = useState(initial.useLlm);
   const [doNotSendToAi, setDoNotSendToAi] = useState(false);
   const [llmConfigured, setLlmConfigured] = useState<boolean | null>(null);
@@ -198,7 +340,7 @@ export default function App() {
   const [maxReplyLen, setMaxReplyLen] = useState(10000);
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
 
-  const [hasCompletedFirstAnalysis, setHasCompletedFirstAnalysis] = useState(false);
+  const [hasCompletedFirstAnalysis, setHasCompletedFirstAnalysis] = useState(Boolean(initialActiveProj.analysis));
   const [sourceExpanded, setSourceExpanded] = useState(true);
   const [legendExpanded, setLegendExpanded] = useState(() => {
     try {
@@ -208,14 +350,14 @@ export default function App() {
     }
   });
 
-  const [analysis, setAnalysis] = useState<AnalyzeResponse | null>(null);
+  const [analysis, setAnalysis] = useState<AnalyzeResponse | null>(initialActiveProj.analysis ?? null);
   const [previousAnalysis, setPreviousAnalysis] = useState<AnalyzeResponse | null>(null);
   const [dismissedConflictIds, setDismissedConflictIds] = useState<Set<string>>(new Set());
 
-  const [editableBrief, setEditableBrief] = useState<BriefField[]>([]);
+  const [editableBrief, setEditableBrief] = useState<BriefField[]>(initialActiveProj.editableBrief ?? []);
   const [briefEdited, setBriefEdited] = useState(false);
   const [editingBriefField, setEditingBriefField] = useState<string | null>(null);
-  const [editableChecklist, setEditableChecklist] = useState<ChecklistItem[]>([]);
+  const [editableChecklist, setEditableChecklist] = useState<ChecklistItem[]>(initialActiveProj.editableChecklist ?? []);
   const [checklistEdited, setChecklistEdited] = useState(false);
   const [checkedChecklistMap, setCheckedChecklistMap] = useState<Record<string, boolean>>(() => {
     try {
@@ -225,8 +367,9 @@ export default function App() {
       return {};
     }
   });
-  const [editableQuestions, setEditableQuestions] = useState<QuestionItem[]>([]);
+  const [editableQuestions, setEditableQuestions] = useState<QuestionItem[]>(initialActiveProj.editableQuestions ?? []);
   const [questionsEdited, setQuestionsEdited] = useState(false);
+  const [questionViewMode, setQuestionViewMode] = useState<"ranked" | "grouped">("ranked");
 
   const [activeTab, setActiveTab] = useState<TabId>("questions");
   const [mobileSegment, setMobileSegment] = useState<MobileSegment>("input");
@@ -290,27 +433,20 @@ export default function App() {
   });
   const [tourStep, setTourStep] = useState(0);
 
-  const [lockedBrief, setLockedBrief] = useState<ApprovedBriefLock | null>(() => {
-    try {
-      const raw = localStorage.getItem(LOCKED_BRIEF_KEY);
-      return raw ? (JSON.parse(raw) as ApprovedBriefLock) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [lockedBrief, setLockedBrief] = useState<ApprovedBriefLock | null>(() =>
+    deriveLockedFromHistory(initialActiveProj.approvalHistory ?? [])
+  );
+  const [approvalStatus, setApprovalStatus] = useState<ApprovalStatus>(initialActiveProj.approvalStatus ?? "draft");
+  const [approvalHistory, setApprovalHistory] = useState<ApprovalRecord[]>(initialActiveProj.approvalHistory ?? []);
+  const [scopeChanges, setScopeChanges] = useState<ScopeChangeHistoryEntry[]>(initialActiveProj.scopeChanges ?? []);
   const [laterMessageText, setLaterMessageText] = useState("");
   const [scopeCheckLoading, setScopeCheckLoading] = useState(false);
   const [scopeCheckError, setScopeCheckError] = useState<string | null>(null);
-  const [scopeCheckResult, setScopeCheckResult] = useState<ScopeCheckResponse | null>(null);
+  const [scopeCheckResult, setScopeCheckResult] = useState<ScopeCheckResponse | null>(
+    initialActiveProj.scopeChanges?.[0]?.response ?? null
+  );
 
-  const [versions, setVersions] = useState<BriefVersionEntry[]>(() => {
-    try {
-      const raw = localStorage.getItem(VERSIONS_KEY);
-      return raw ? (JSON.parse(raw) as BriefVersionEntry[]) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [versions, setVersions] = useState<BriefVersionEntry[]>(initialActiveProj.versions ?? []);
   const [diffFromId, setDiffFromId] = useState("");
   const [diffToId, setDiffToId] = useState("");
 
@@ -358,6 +494,166 @@ export default function App() {
       setDraftSavedAt(null);
     }
   }, [requestText, replies, useLlm]);
+
+  // Keep active ProjectWorkspace synced & isolated in localStorage
+  useEffect(() => {
+    setProjects((prev) => {
+      let updated = false;
+      const next = prev.map((proj) => {
+        if (proj.id !== activeProjectId) return proj;
+        updated = true;
+        return {
+          ...proj,
+          clientName: clientName || proj.clientName,
+          yourName: yourName || proj.yourName,
+          updatedAt: new Date().toISOString(),
+          requestText,
+          replies,
+          analysis,
+          editableBrief,
+          editableChecklist,
+          checkedChecklistMap,
+          editableQuestions,
+          versions,
+          approvalStatus,
+          approvalHistory,
+          scopeChanges,
+        };
+      });
+      if (!updated) return prev;
+      try {
+        localStorage.setItem(WORKSPACES_KEY, JSON.stringify(next));
+        localStorage.setItem(ACTIVE_WORKSPACE_KEY, activeProjectId);
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, [
+    activeProjectId,
+    requestText,
+    replies,
+    useLlm,
+    clientName,
+    analysis,
+    editableBrief,
+    editableChecklist,
+    editableQuestions,
+    versions,
+    lockedBrief,
+    approvalStatus,
+    approvalHistory,
+    scopeChanges,
+  ]);
+
+  function applyWorkspaceToUi(proj: ProjectWorkspace) {
+    abortControllerRef.current?.abort();
+    requestIdRef.current++;
+    editedReviewMapRef.current.clear();
+    lastAnalyzedSignatureRef.current = "";
+    setActiveProjectId(proj.id);
+    setRequestText(proj.requestText || "");
+    setReplies(proj.replies?.length ? proj.replies : [""]);
+    setClientName(proj.clientName || "");
+    setAnalysis(proj.analysis ?? null);
+    setPreviousAnalysis(null);
+    setHasCompletedFirstAnalysis(Boolean(proj.analysis));
+    setEditableBrief(proj.editableBrief ?? []);
+    setEditableChecklist(proj.editableChecklist ?? []);
+    setEditableQuestions(proj.editableQuestions ?? []);
+    setBriefEdited(false);
+    setChecklistEdited(false);
+    setQuestionsEdited(false);
+    setEditingBriefField(null);
+    setEditingReviewId(null);
+    setEditingQuestionId(null);
+    setAnsweringQuestionId(null);
+    setVersions(proj.versions ?? []);
+    setApprovalStatus(proj.approvalStatus ?? "draft");
+    setApprovalHistory(proj.approvalHistory ?? []);
+    setLockedBrief(deriveLockedFromHistory(proj.approvalHistory ?? []));
+    setScopeChanges(proj.scopeChanges ?? []);
+    setScopeCheckResult(proj.scopeChanges?.[0]?.response ?? null);
+    setLaterMessageText("");
+    setScopeCheckError(null);
+    setErrorInfo(null);
+    setAiRefinedNotice(null);
+    setActiveTab("questions");
+    try {
+      localStorage.setItem(ACTIVE_WORKSPACE_KEY, proj.id);
+    } catch {
+      // ignore
+    }
+  }
+
+  function handleSelectProject(id: string) {
+    const target = projects.find((p) => p.id === id);
+    if (!target) return;
+    if (target.id !== activeProjectId) {
+      applyWorkspaceToUi(target);
+    }
+    setViewMode("workspace");
+  }
+
+  function handleCreateProject(name: string, cName: string) {
+    const created = createBlankProjectWorkspace(name, cName);
+    const nextList = [created, ...projects];
+    setProjects(nextList);
+    try {
+      localStorage.setItem(WORKSPACES_KEY, JSON.stringify(nextList));
+    } catch {
+      // ignore
+    }
+    applyWorkspaceToUi(created);
+    setViewMode("workspace");
+    showToast(`Created project "${created.name}"`);
+  }
+
+  function handleRenameProject(id: string, name: string, cName: string) {
+    setProjects((prev) => {
+      const next = prev.map((p) =>
+        p.id === id ? { ...p, name: name.trim() || p.name, clientName: cName.trim(), updatedAt: new Date().toISOString() } : p
+      );
+      try {
+        localStorage.setItem(WORKSPACES_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    if (id === activeProjectId) setClientName(cName.trim());
+    showToast("Project updated");
+  }
+
+  function handleToggleArchiveProject(id: string) {
+    setProjects((prev) => {
+      const next = prev.map((p) =>
+        p.id === id ? { ...p, archived: !p.archived, updatedAt: new Date().toISOString() } : p
+      );
+      try {
+        localStorage.setItem(WORKSPACES_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
+
+  function handleDeleteProject(id: string) {
+    const remaining = projects.filter((p) => p.id !== id);
+    const nextList = remaining.length > 0 ? remaining : [createBlankProjectWorkspace("Primary Project", "")];
+    setProjects(nextList);
+    try {
+      localStorage.setItem(WORKSPACES_KEY, JSON.stringify(nextList));
+    } catch {
+      // ignore
+    }
+    if (id === activeProjectId) {
+      const fallback = nextList.find((p) => !p.archived) ?? nextList[0];
+      applyWorkspaceToUi(fallback);
+    }
+    showToast("Project deleted");
+  }
 
   useEffect(() => {
     fetch(`${API_BASE}/health`)
@@ -782,6 +1078,9 @@ export default function App() {
     setEditableChecklist([]);
     setEditableQuestions([]);
     setLockedBrief(null);
+    setApprovalStatus("draft");
+    setApprovalHistory([]);
+    setScopeChanges([]);
     setVersions([]);
     setScopeCheckResult(null);
     setLaterMessageText("");
@@ -875,21 +1174,51 @@ export default function App() {
     });
   }
 
-  function handleLockBriefAsApproved() {
+  function handleRecordApprovalDecision(status: ApprovalStatus, reviewerName: string, note: string) {
     if (!editableBrief.length) return;
-    const stamped: ApprovedBriefLock = {
-      version: "approved",
-      lockedAt: new Date().toISOString(),
-      brief: editableBrief.map((b) => ({ ...b, quotes: [...b.quotes] })),
+    const nextVersionNum = approvalHistory.length + 1;
+    const versionTag = `v${nextVersionNum}`;
+    const decidedAt = new Date().toISOString();
+    const scoreNow = analysis?.readiness.score ?? 0;
+    const snapshot = editableBrief.map((b) => ({ ...b, quotes: [...b.quotes] }));
+    const record: ApprovalRecord = {
+      id: `appr-${Date.now()}`,
+      version: versionTag,
+      status,
+      actedAt: decidedAt,
+      reviewerName: reviewerName.trim() || "Client",
+      note: note.trim(),
+      readinessScore: scoreNow,
+      briefSnapshot: snapshot,
     };
-    setLockedBrief(stamped);
-    try {
-      localStorage.setItem(LOCKED_BRIEF_KEY, JSON.stringify(stamped));
-    } catch {
-      // ignore
+    setApprovalStatus(status);
+    setApprovalHistory((prev) => [record, ...prev]);
+
+    if (status === "approved") {
+      const stamped: ApprovedBriefLock = {
+        version: versionTag,
+        lockedAt: decidedAt,
+        brief: snapshot,
+      };
+      setLockedBrief(stamped);
+      try {
+        localStorage.setItem(LOCKED_BRIEF_KEY, JSON.stringify(stamped));
+      } catch {
+        // ignore
+      }
+      recordBriefVersion(`approved (${versionTag})`, scoreNow, snapshot);
+      showToast(`Brief approved & locked as ${versionTag} baseline`);
+    } else if (status === "changes_requested") {
+      recordBriefVersion(`changes requested (${versionTag})`, scoreNow, snapshot);
+      showToast(`Recorded "Changes requested" (${versionTag})`);
+    } else if (status === "rejected") {
+      recordBriefVersion(`rejected (${versionTag})`, scoreNow, snapshot);
+      showToast(`Recorded "Rejected" (${versionTag})`);
     }
-    recordBriefVersion("approved", analysis?.readiness.score ?? 0, stamped.brief);
-    showToast("Brief locked as approved");
+  }
+
+  function handleLockBriefAsApproved() {
+    handleRecordApprovalDecision("approved", clientName || "Client", "Locked from Draft Brief view");
   }
 
   async function handleRunScopeCheck() {
@@ -899,16 +1228,25 @@ export default function App() {
       return;
     }
     const baseline = lockedBrief ? lockedBrief.brief : editableBrief;
+    const baselineVer = lockedBrief ? lockedBrief.version : "current-draft";
     setScopeCheckLoading(true);
     setScopeCheckError(null);
     try {
       const res = await scopeCheckApi({
         confirmed_brief: baseline,
         new_message: trimmed,
-        brief_version: lockedBrief ? lockedBrief.version : "current-draft",
+        brief_version: baselineVer,
         use_llm: false,
       });
       setScopeCheckResult(res);
+      const historyEntry: ScopeChangeHistoryEntry = {
+        id: `sc-${Date.now()}`,
+        checkedAt: new Date().toISOString(),
+        message: trimmed,
+        baselineVersion: baselineVer,
+        response: res,
+      };
+      setScopeChanges((prev) => [historyEntry, ...prev]);
     } catch (err) {
       setScopeCheckError(err instanceof Error ? err.message : "Could not check message.");
     } finally {
@@ -1076,6 +1414,9 @@ export default function App() {
 
   const currentStepIdx = !analysis ? 1 : !hasOpenedReview ? 2 : !hasCopiedQuestions ? 3 : 4;
 
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
+  const activeProjectsCount = projects.filter((p) => !p.archived).length;
+
   const aiModeLabel =
     analysis?.verification.analysis_mode === "hybrid"
       ? "AI extraction on"
@@ -1100,6 +1441,24 @@ export default function App() {
             <ShieldCheck size={20} color="var(--brand)" aria-hidden="true" />
             <span>BriefReady</span>
           </h1>
+          <Button
+            variant={viewMode === "dashboard" ? "primary" : "secondary"}
+            size="sm"
+            onClick={() => setViewMode((v) => (v === "dashboard" ? "workspace" : "dashboard"))}
+            title="Switch between Project Dashboard and Active Project Analysis"
+          >
+            <LayoutGrid size={14} aria-hidden="true" />
+            <span>
+              {viewMode === "dashboard"
+                ? "Back to workspace"
+                : `Dashboard (${activeProjectsCount})`}
+            </span>
+          </Button>
+          {viewMode === "workspace" && activeProject && (
+            <span title={`Active workspace: ${activeProject.name}`}>
+              <Badge tone="brand">{activeProject.name}</Badge>
+            </span>
+          )}
           <Popover
             align="left"
             trigger={
@@ -1177,6 +1536,20 @@ export default function App() {
         </div>
       </header>
 
+      {viewMode === "dashboard" ? (
+        <main id="main-content">
+          <ProjectDashboard
+            projects={projects}
+            activeProjectId={activeProjectId}
+            onSelectProject={handleSelectProject}
+            onCreateProject={handleCreateProject}
+            onRenameProject={handleRenameProject}
+            onToggleArchive={handleToggleArchiveProject}
+            onDeleteProject={handleDeleteProject}
+          />
+        </main>
+      ) : (
+        <>
       {/* Slim 4-Step Non-Blocking Step Bar */}
       <nav className="step-bar no-print" aria-label="Intake workflow steps">
         {[
@@ -1269,7 +1642,12 @@ export default function App() {
             ["input", "Input"],
             ["questions", "Questions"],
             ["review", "Review"],
+            ["traceability", "Traceability"],
             ["brief", "Brief"],
+            ["risk", "Risk"],
+            ["approval", "Approval"],
+            ["versions", "Versions"],
+            ["scope", "Scope"],
             ["checklist", "Checklist"],
           ] as const
         ).map(([id, label]) => (
@@ -1280,7 +1658,7 @@ export default function App() {
             aria-pressed={mobileSegment === id}
             onClick={() => {
               setMobileSegment(id);
-              if (id === "review" || id === "questions" || id === "brief" || id === "checklist") {
+              if (id !== "input") {
                 if (id === "review") setHasOpenedReview(true);
                 setActiveTab(id);
               }
@@ -1717,6 +2095,40 @@ export default function App() {
                         </div>
                       )}
                     </div>
+                    {analysis.readiness.quality_categories && analysis.readiness.quality_categories.length > 0 && (
+                      <div style={{ marginTop: "10px", paddingTop: "8px", borderTop: "1px solid var(--border-subtle)" }}>
+                        <div style={{ fontSize: "var(--fs-12)", fontWeight: 700, marginBottom: "6px" }}>
+                          Weighted Quality Rubric (100 pts, evidence-backed only)
+                        </div>
+                        <div style={{ display: "grid", gap: "6px" }}>
+                          {analysis.readiness.quality_categories.map((cat) => (
+                            <div key={cat.category} style={{ fontSize: "var(--fs-12)" }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", gap: "8px" }}>
+                                <span>{cat.label} (weight {cat.weight})</span>
+                                <strong>{cat.earned} / {cat.weight}</strong>
+                              </div>
+                              {cat.missing_items.length > 0 && (
+                                <div style={{ color: "var(--missing-text)" }}>
+                                  Missing: {cat.missing_items.join(", ")}
+                                </div>
+                              )}
+                              {cat.unclear_items.length > 0 && (
+                                <div style={{ color: "var(--unclear-text)" }}>
+                                  Unclear: {cat.unclear_items.join(", ")}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                        {analysis.readiness.suggestions && analysis.readiness.suggestions.length > 0 && (
+                          <ul style={{ margin: "6px 0 0", paddingLeft: "16px", fontSize: "var(--fs-12)", color: "var(--text-secondary)" }}>
+                            {analysis.readiness.suggestions.slice(0, 3).map((sug, i) => (
+                              <li key={i}>{sug}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
                   </Disclosure>
                 </div>
               </div>
@@ -1849,7 +2261,12 @@ export default function App() {
                   tabs={[
                     { id: "questions", label: "Questions", count: editableQuestions.length },
                     { id: "review", label: "Review", count: analysis.review_items.length + analysis.red_flags.length },
+                    { id: "traceability", label: "Traceability", count: analysis.traceability?.length ?? 0 },
                     { id: "brief", label: "Brief" },
+                    { id: "risk", label: "Risk", count: analysis.risk_report?.items.length ?? 0 },
+                    { id: "approval", label: "Approval" },
+                    { id: "versions", label: "Versions", count: versions.length },
+                    { id: "scope", label: "Scope", count: scopeChanges.length },
                     {
                       id: "checklist",
                       label: "Checklist",
@@ -1860,19 +2277,80 @@ export default function App() {
 
                 {/* TAB: QUESTIONS */}
                 <div role="tabpanel" aria-labelledby="tab-questions" hidden={activeTab !== "questions"}>
-                  {analysis.normalized_replies.length > 0 && (
-                    <p style={{ margin: "0 0 10px", fontSize: "var(--fs-14)", fontWeight: 600, color: "var(--text-secondary)" }}>
-                      {analysis.resolved_questions.length} answered, {editableQuestions.length} still open
-                    </p>
-                  )}
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "10px" }}>
+                    <div style={{ fontSize: "var(--fs-14)", fontWeight: 600, color: "var(--text-secondary)" }}>
+                      {analysis.normalized_replies.length > 0
+                        ? `${analysis.resolved_questions.length} answered, ${editableQuestions.length} still open`
+                        : `${editableQuestions.length} clarification question${editableQuestions.length === 1 ? "" : "s"}`}
+                    </div>
+                    {editableQuestions.length > 0 && (
+                      <div style={{ display: "flex", gap: "4px" }} role="group" aria-label="Question grouping">
+                        <Button
+                          variant={questionViewMode === "ranked" ? "primary" : "secondary"}
+                          size="sm"
+                          onClick={() => setQuestionViewMode("ranked")}
+                        >
+                          Ranked priority
+                        </Button>
+                        <Button
+                          variant={questionViewMode === "grouped" ? "primary" : "secondary"}
+                          size="sm"
+                          onClick={() => setQuestionViewMode("grouped")}
+                        >
+                          Grouped by category
+                        </Button>
+                      </div>
+                    )}
+                  </div>
                   {editableQuestions.length === 0 ? (
                     <EmptyState
                       icon={<Check size={24} />}
                       heading="No open questions left"
-                      description="Everything core has been confirmed. Review the Draft Brief or lock it as approved."
+                      description="Everything core has been confirmed. Review the Draft Brief or record client approval."
                     />
                   ) : (
                     <>
+                      {questionViewMode === "grouped" ? (
+                        <div style={{ display: "grid", gap: "12px" }}>
+                          {QUESTION_CATEGORY_ORDER.map((catKey) => {
+                            const catItems = editableQuestions.filter(
+                              (item) => (item.category_group || "optional") === catKey
+                            );
+                            if (catItems.length === 0) return null;
+                            return (
+                              <section key={catKey} className="checklist-section">
+                                <h3 style={{ margin: "0 0 8px", fontSize: "var(--fs-14)" }}>
+                                  {QUESTION_CATEGORY_TITLES[catKey]} ({catItems.length})
+                                </h3>
+                                <ol className="question-list">
+                                  {catItems.map((q) => (
+                                    <li key={q.id} className="question-card">
+                                      <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                                        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                                          <Badge tone="brand">{q.priority} impact</Badge>
+                                          <Badge>{q.related_requirement || q.field_label}</Badge>
+                                        </div>
+                                        <CopyButton
+                                          size="sm"
+                                          variant="ghost"
+                                          label="Copy"
+                                          getText={() => q.question}
+                                          onCopied={() => showToast("Question copied")}
+                                        />
+                                      </div>
+                                      <p className="question-prose">{q.question}</p>
+                                      <p className="question-why">
+                                        <strong>Why we ask:</strong> {q.reason}
+                                        {q.potential_impact ? ` · Potential impact: ${q.potential_impact}` : ""}
+                                      </p>
+                                    </li>
+                                  ))}
+                                </ol>
+                              </section>
+                            );
+                          })}
+                        </div>
+                      ) : (
                       <ol className="question-list">
                         {visibleQuestions.map((q, idx) => {
                           const isEditingQ = editingQuestionId === q.id;
@@ -1892,7 +2370,8 @@ export default function App() {
                                     )}
                                     <span>{q.priority} impact</span>
                                   </span>
-                                  <Badge>{q.field_label}</Badge>
+                                  {q.category_label && <Badge>{q.category_label}</Badge>}
+                                  <Badge>{q.related_requirement || q.field_label}</Badge>
                                 </div>
 
                                 <div style={{ display: "flex", gap: "4px", alignItems: "center", flexWrap: "wrap" }}>
@@ -1974,6 +2453,11 @@ export default function App() {
 
                               <p className="question-why">
                                 <strong>Why we ask:</strong> {q.reason}
+                                {q.potential_impact && (
+                                  <>
+                                    {" "}· <strong>If unanswered:</strong> {q.potential_impact}
+                                  </>
+                                )}
                                 {q.basis_quote && (() => {
                                   const linkedItem = analysis.review_items.find(
                                     (it) =>
@@ -2010,8 +2494,9 @@ export default function App() {
                           );
                         })}
                       </ol>
+                      )}
 
-                      {canToggleMore && (
+                      {questionViewMode === "ranked" && canToggleMore && (
                         <div style={{ marginTop: "10px" }}>
                           <Button
                             variant="secondary"
@@ -2685,12 +3170,84 @@ export default function App() {
                     );
                   })()}
 
-                  {/* Version History & Diff */}
+                  {/* Shortcuts from Draft Brief to Approval, Version History & Scope Changes */}
+                  <section className="scope-check-panel" aria-label="Brief governance shortcuts">
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                      <div>
+                        <strong style={{ fontSize: "var(--fs-14)" }}>
+                          Approval status: {approvalStatus.replace("_", " ")}
+                        </strong>
+                        <p style={{ margin: "4px 0 0", fontSize: "var(--fs-12)", color: "var(--text-secondary)" }}>
+                          {lockedBrief
+                            ? `Approved baseline (${lockedBrief.version}) locked for scope-change comparison.`
+                            : "Record formal client sign-off, compare saved versions, or check later client requests for scope impact."}
+                        </p>
+                      </div>
+                      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                        <Button variant="secondary" size="sm" onClick={() => setActiveTab("approval")}>
+                          Client Approval
+                        </Button>
+                        <Button variant="secondary" size="sm" onClick={() => setActiveTab("versions")}>
+                          Version History ({versions.length})
+                        </Button>
+                        <Button variant="secondary" size="sm" onClick={() => setActiveTab("scope")}>
+                          Scope Changes ({scopeChanges.length})
+                        </Button>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+
+                {/* TAB: TRACEABILITY */}
+                <div role="tabpanel" aria-labelledby="tab-traceability" hidden={activeTab !== "traceability"}>
+                  <TraceabilityPanel
+                    entries={analysis.traceability ?? []}
+                    onJumpToHighlight={handleJumpToHighlight}
+                  />
+                </div>
+
+                {/* TAB: RISK ASSESSMENT */}
+                <div role="tabpanel" aria-labelledby="tab-risk" hidden={activeTab !== "risk"}>
+                  <RiskAssessmentPanel
+                    riskReport={
+                      analysis.risk_report ?? {
+                        overall_risk: "low",
+                        critical_count: 0,
+                        high_count: 0,
+                        medium_count: 0,
+                        low_count: 0,
+                        summary: "Run an analysis to generate the risk report.",
+                        items: [],
+                      }
+                    }
+                    qualityCategories={analysis.readiness.quality_categories ?? []}
+                    suggestions={analysis.readiness.suggestions ?? []}
+                    onJumpToQuestion={handleJumpToQuestion}
+                  />
+                </div>
+
+                {/* TAB: CLIENT APPROVAL */}
+                <div role="tabpanel" aria-labelledby="tab-approval" hidden={activeTab !== "approval"}>
+                  <ClientApprovalPanel
+                    approvalStatus={approvalStatus}
+                    approvalHistory={approvalHistory}
+                    currentBrief={editableBrief}
+                    readinessScore={analysis.readiness.score}
+                    onRecordDecision={handleRecordApprovalDecision}
+                  />
+                </div>
+
+                {/* TAB: VERSIONS */}
+                <div role="tabpanel" aria-labelledby="tab-versions" hidden={activeTab !== "versions"}>
                   <section className="scope-check-panel" aria-label="Version history and diff">
                     <h3 style={{ margin: 0, fontSize: "var(--fs-16)" }}>
                       Version History ({versions.length})
                     </h3>
-                    {versions.length >= 2 && (() => {
+                    {versions.length < 2 ? (
+                      <p style={{ margin: "8px 0 0", fontSize: "var(--fs-14)", color: "var(--text-secondary)" }}>
+                        Analyze an initial message, then apply a client reply or record a brief approval to compare versions side-by-side.
+                      </p>
+                    ) : (() => {
                       const verA = versions.find((v) => v.id === diffFromId) || versions[0];
                       const verB = versions.find((v) => v.id === diffToId) || versions[versions.length - 1];
                       const diffRows = computeVersionDiff(verA, verB);
@@ -2747,80 +3304,21 @@ export default function App() {
                       );
                     })()}
                   </section>
+                </div>
 
-                  {/* Check a Later Message (Scope-change guard) */}
-                  <section className="scope-check-panel" aria-label="Check a later message">
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-                      <h3 style={{ margin: 0, fontSize: "var(--fs-16)" }}>Check a later message</h3>
-                      <Badge>{lockedBrief ? `Comparing vs ${lockedBrief.version}` : "Comparing vs draft"}</Badge>
-                    </div>
-                    <textarea
-                      rows={3}
-                      aria-label="Later client message for scope check"
-                      className="ui-textarea"
-                      style={{ marginTop: "8px" }}
-                      placeholder="Paste a later client message to check for scope changes..."
-                      value={laterMessageText}
-                      onChange={(e) => setLaterMessageText(e.target.value)}
-                    />
-                    <div style={{ display: "flex", gap: "8px", marginTop: "8px", flexWrap: "wrap" }}>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        loading={scopeCheckLoading}
-                        onClick={() => void handleRunScopeCheck()}
-                      >
-                        Check a change
-                      </Button>
-                      {scopeCheckResult && (
-                        <CopyButton
-                          variant="secondary"
-                          size="sm"
-                          label="Copy template reply"
-                          getText={() => scopeCheckResult.suggested_reply}
-                        />
-                      )}
-                    </div>
-                    {scopeCheckError && (
-                      <p style={{ color: "var(--missing-text)", fontSize: "var(--fs-12)" }}>{scopeCheckError}</p>
-                    )}
-                    {scopeCheckResult && (
-                      <div style={{ marginTop: "8px" }}>
-                        {scopeCheckResult.items.length === 0 ? (
-                          <p style={{ fontSize: "var(--fs-14)", color: "var(--text-secondary)" }}>
-                            {scopeCheckResult.suggested_reply}
-                          </p>
-                        ) : (
-                          <div className="diff-table-wrap">
-                            <table className="diff-table" aria-label="Scope check results">
-                              <thead>
-                                <tr>
-                                  <th scope="col">Classification</th>
-                                  <th scope="col">Field</th>
-                                  <th scope="col">Client Quote</th>
-                                  <th scope="col">Brief Value</th>
-                                  <th scope="col">Suggested Template</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {scopeCheckResult.items.map((sc) => (
-                                  <tr key={sc.id} className={sc.classification !== "in_scope" ? "diff-row-changed" : ""}>
-                                    <td>
-                                      <Badge tone="brand">{sc.classification.replace("_", " ")}</Badge>
-                                    </td>
-                                    <td><strong>{sc.field_label}</strong></td>
-                                    <td><code>“{sc.quote}”</code></td>
-                                    <td>{sc.related_existing_value || "Not in brief"}</td>
-                                    <td>{sc.suggested_response}</td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </section>
+                {/* TAB: SCOPE CHANGE MANAGEMENT */}
+                <div role="tabpanel" aria-labelledby="tab-scope" hidden={activeTab !== "scope"}>
+                  <ScopeChangeManagementPanel
+                    hasApprovedBaseline={Boolean(lockedBrief)}
+                    baselineVersion={lockedBrief ? lockedBrief.version : "current-draft"}
+                    laterMessageText={laterMessageText}
+                    onChangeLaterMessage={setLaterMessageText}
+                    scopeCheckLoading={scopeCheckLoading}
+                    scopeCheckError={scopeCheckError}
+                    latestResult={scopeCheckResult}
+                    scopeHistory={scopeChanges}
+                    onRunScopeCheck={() => void handleRunScopeCheck()}
+                  />
                 </div>
 
                 {/* TAB: CHECKLIST */}
@@ -3026,6 +3524,8 @@ export default function App() {
           </>
         )}
       </div>
+        </>
+      )}
 
       {/* First-Run 3-Step Keyboard-Accessible Tour */}
       <Dialog

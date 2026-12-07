@@ -166,6 +166,15 @@ class ChecklistItem(BaseModel):
     impact: Optional[Literal["high", "medium", "low"]] = None
 
 
+QuestionCategoryGroup = Literal[
+    "must_answer",
+    "technical",
+    "design",
+    "business",
+    "optional",
+]
+
+
 class QuestionItem(BaseModel):
     id: str
     field: FieldName
@@ -178,6 +187,10 @@ class QuestionItem(BaseModel):
     answered_by_reply: bool = False
     resolved_quote: Optional[str] = None
     resolved_source: Optional[QuoteSource] = None
+    category_group: QuestionCategoryGroup = "must_answer"
+    category_label: str = "Must answer before development"
+    related_requirement: Optional[str] = None
+    potential_impact: Optional[str] = None
 
 
 class ReplyDiffRow(BaseModel):
@@ -225,6 +238,19 @@ class ReadinessBreakdownItem(BaseModel):
     status: ItemStatus
 
 
+class QualityCategoryScore(BaseModel):
+    category: str
+    label: str
+    weight: int
+    earned: float
+    status: ItemStatus
+    explanation: str
+    impact_summary: str
+    missing_items: List[str] = Field(default_factory=list)
+    unclear_items: List[str] = Field(default_factory=list)
+    suggestion: Optional[str] = None
+
+
 class ReadinessScore(BaseModel):
     score: int
     max_score: int = 100
@@ -232,6 +258,10 @@ class ReadinessScore(BaseModel):
     formula_summary: str
     penalties: List[str] = Field(default_factory=list)
     breakdown: List[ReadinessBreakdownItem] = Field(default_factory=list)
+    quality_categories: List[QualityCategoryScore] = Field(default_factory=list)
+    missing_summary: List[str] = Field(default_factory=list)
+    unclear_summary: List[str] = Field(default_factory=list)
+    suggestions: List[str] = Field(default_factory=list)
     previous_score: Optional[int] = None
     score_delta: Optional[int] = None
     delta_summary: Optional[str] = None
@@ -376,6 +406,55 @@ class SpamReport(BaseModel):
     summary: str = "No spam or scam indicators detected."
 
 
+RiskLevel = Literal["critical", "high", "medium", "low"]
+VerificationState = Literal["verified_quote", "not_stated", "conflict_or_disagreement", "superseded", "user_verified"]
+UserReviewState = Literal["confirmed_by_user", "edited_by_user", "pending_review", "verified_auto"]
+
+
+class TraceabilityEntry(BaseModel):
+    id: str
+    item_id: str
+    field: FieldName
+    field_label: str
+    original_sentence: str
+    extracted_requirement: str
+    classification: ItemStatus
+    supporting_evidence: Optional[str] = None
+    source: Optional[QuoteSource] = None
+    span_start: Optional[int] = None
+    span_end: Optional[int] = None
+    verification_status: VerificationState
+    user_review_status: UserReviewState
+    final_decision: str
+    rationale: str
+
+
+class RiskItem(BaseModel):
+    id: str
+    title: str
+    field: str
+    field_label: str
+    severity: RiskLevel
+    impact_areas: List[str] = Field(default_factory=list)
+    quote: Optional[str] = None
+    source: Optional[QuoteSource] = None
+    what_is_missing_or_unclear: str
+    why_important: str
+    potential_consequence: str
+    recommended_action: str
+    related_question_id: Optional[str] = None
+
+
+class RiskReport(BaseModel):
+    overall_risk: RiskLevel = "low"
+    critical_count: int = 0
+    high_count: int = 0
+    medium_count: int = 0
+    low_count: int = 0
+    summary: str = "No major risks detected."
+    items: List[RiskItem] = Field(default_factory=list)
+
+
 class AnalyzeResponse(BaseModel):
     normalized_request: str
     normalized_reply: Optional[str] = None
@@ -392,6 +471,8 @@ class AnalyzeResponse(BaseModel):
     reply_diff: List[ReplyDiffRow] = Field(default_factory=list)
     red_flags: List[RedFlag] = Field(default_factory=list)
     spam_report: SpamReport = Field(default_factory=SpamReport)
+    traceability: List[TraceabilityEntry] = Field(default_factory=list)
+    risk_report: RiskReport = Field(default_factory=RiskReport)
     readiness: ReadinessScore
     verification: VerificationStats
     evidence: EvidenceSummary = Field(default_factory=EvidenceSummary)
@@ -402,6 +483,13 @@ class AnalyzeResponse(BaseModel):
 
 
 ScopeClassification = Literal["in_scope", "new_item", "changes_existing", "unclear"]
+ChangeImpactCategory = Literal[
+    "in_scope",
+    "new_requirement",
+    "modified_requirement",
+    "removed_requirement",
+    "unclear_change",
+]
 
 
 class ScopeCheckItem(BaseModel):
@@ -409,10 +497,19 @@ class ScopeCheckItem(BaseModel):
     field: FieldName
     field_label: str
     classification: ScopeClassification
+    change_category: ChangeImpactCategory = "new_requirement"
     quote: str
     quote_span: QuoteSpan
     related_brief_field: Optional[str] = None
     related_existing_value: Optional[str] = None
+    previous_requirement: Optional[str] = None
+    updated_requirement: Optional[str] = None
+    exact_change: str = ""
+    change_reason: Optional[str] = None
+    deliverable_impact: str = ""
+    suggested_cost_impact: Optional[str] = None
+    suggested_timeline_impact: Optional[str] = None
+    affected_tasks: List[str] = Field(default_factory=list)
     suggested_response: str
     reason_code: Optional[ReasonCode] = None
 
@@ -433,6 +530,8 @@ class ScopeCheckResponse(BaseModel):
     in_scope_count: int = 0
     new_item_count: int = 0
     changes_existing_count: int = 0
+    removed_count: int = 0
     unclear_count: int = 0
+    overall_impact_summary: str = ""
     suggested_reply: str
     request_id: Optional[str] = None

@@ -570,6 +570,9 @@ def build_questions(
                 )
                 resolved_questions.append(resolved_copy)
 
+    from .intelligence import enrich_questions_2_0
+
+    enrich_questions_2_0(questions)
     return questions, resolved_questions
 
 
@@ -732,6 +735,10 @@ def compute_readiness_score(
         "minus 8 pts per conflict and 3 pts per red flag."
     )
 
+    from .intelligence import compute_quality_categories
+
+    quality_cats, miss_sum, uncl_sum, q_suggestions = compute_quality_categories(items, conflicts)
+
     return ReadinessScore(
         score=final_score,
         max_score=100,
@@ -739,6 +746,10 @@ def compute_readiness_score(
         formula_summary=formula,
         penalties=penalties,
         breakdown=breakdown,
+        quality_categories=quality_cats,
+        missing_summary=miss_sum,
+        unclear_summary=uncl_sum,
+        suggestions=q_suggestions,
         previous_score=previous_score,
         score_delta=score_delta,
         delta_summary=delta_summary,

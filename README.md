@@ -28,7 +28,13 @@ BriefReady turns one pasted client message or email into a reviewed, editable dr
   - **Draft Brief**: Compact document layout (`Draft` + date, completeness summary, Summary, `About the client`, grouped sections, Open items, Red flags) storing empty values (`""`) for unresolved fields while showing `"To be confirmed — Client said '...'"` hints and writing `"To be confirmed"` on copy/export, plus in-place field editing (`edited by you`).
   - **Checklist**: Three explicit groups — `Confirmed` (interactive tick-boxes persisted in browser storage), `To confirm` (high/medium unresolved items with short reasons), and `Watch out for` (red flags with severity) — plus progress indicator (`X of 9 confirmed`) and `Copy checklist`.
   - **Ranked Questions**: Conflicts & corrections first, then red-flag questions (`high` impact) and project-type-tailored questions (`app`, `website`, `logo`, `content`), default top-5 cap (high-impact items never hidden) with `Show N more`, optional browser-only `Client name` & `Your name`, and fixed `Formal email`, `Short chat message`, and `Numbered list` templates.
-  - **Readiness Score (0–100)** & **Evidence Panel**: Transparent breakdown + `"Why this label?"` data popover on every review card.
+  - **Readiness & Weighted Quality Score (0–100)**: Transparent rubric across 5 weighted categories (`Requirements clarity 25`, `Deliverables completeness 25`, `Timeline clarity 20`, `Technical specifications 15`, `Responsibilities 15`) strictly from evidence-backed requirements + `"Why this label?"` data popover on every review card.
+- **Requirement Traceability System (`Traceability` tab)**: Links every extracted requirement back to its enclosing original client sentence, classification (`Confirmed`, `Unclear`, `Missing`), verified evidence quote, verification & user review status, final brief decision, and click-to-highlight jump in the original request.
+- **Intelligent Risk & Priority Detection (`Risk` tab)**: Generates a Project Readiness & Risk Report evaluating project delivery, cost implications, technical dependencies, deadline risks, scope creep, and client misunderstandings into `Critical`, `High`, `Medium`, and `Low` severity cards with 4-part structured explanations.
+- **Smart Question Generator 2.0**: Groups open client questions into `Must answer before development`, `Technical clarification`, `Design clarification`, `Business clarification`, and `Optional preferences`, displaying priority, related requirement, reason, potential impact if unanswered, plus in-place editing, removal, per-question copy, and full message preview.
+- **Client Approval & Sign-Off System (`Approval` tab)**: Supports `Approve brief (Lock baseline)`, `Request changes`, and `Reject brief` actions with recorded reviewer name, date/time, sequential baseline versions (`v1`, `v2`, ...), historical snapshot inspection, and baseline locking for scope checks (never claiming approval without a recorded action).
+- **Advanced Version Comparison & Scope Change Management (`Versions` & `Scope` tabs)**: Compares saved brief versions side-by-side and evaluates later client messages against the locked baseline into `in_scope`, `new_requirement`, `modified_requirement`, `removed_requirement`, and `unclear_change` with exact before/after requirement diff, extracted change reason, deliverable impact, optional estimate suggestions (never stated as confirmed fact), affected tasks, and persistent change history.
+- **Multiple Project Workspace (`Dashboard`)**: Isolated multi-project workspace management in browser `localStorage` supporting project cards, creation, editing/renaming, archiving, deletion, and zero cross-project data leakage.
   - **Markdown export (`.md`)** (including version log, field diff, questions, and readiness breakdown) and **Print / Save as PDF** (`@media print`).
 
 ---
@@ -47,7 +53,9 @@ FastAPI Backend (Python)
   ├── 3. llm_adapter.py             — Optional Gemini API (15s timeout, transient retry, fallback model, SHA-256 cache)
   ├── 4. quote_verifier.py          — NFKC, case/whitespace/quote/dash-normalized span verification (code gate)
   ├── 5. conflict_detector.py       — Contradiction detection across fields & synonym concepts
-  └── 6. output_builder.py          — Template-built Brief, Checklist, Ranked Questions, Diff table, Readiness Score
+  ├── 6. output_builder.py          — Template-built Brief, Checklist, Questions 2.0, Diff table, 5-parameter Quality Score
+  ├── 7. intelligence.py            — Requirement Traceability matrix, Risk & Priority Report, Quality Rubric & Question categorization
+  └── 8. scope_checker.py           — Version & follow-up change impact analyzer (in-scope / new / modified / removed / unclear)
 ```
 
 ---

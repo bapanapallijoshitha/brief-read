@@ -1312,6 +1312,10 @@ def test_openapi_contract_matches_frontend_types():
         "RedFlag",
         "SpamSignal",
         "SpamReport",
+        "TraceabilityEntry",
+        "RiskItem",
+        "RiskReport",
+        "QualityCategoryScore",
         "ReadinessBreakdownItem",
         "ReadinessScore",
         "VerificationStats",
@@ -1784,3 +1788,113 @@ def test_spam_and_scam_detection_offline():
     )
     assert res_reply_spam.spam_report.risk_level in ("low", "high")
     assert all(sig.quote_span.source == "reply_1" for sig in res_reply_spam.spam_report.signals)
+
+
+def test_master_upgrade_traceability_risk_questions_quality_and_scope():
+    # 1. Feature 1 & 3 & 4 & 6 on a vague + realistic request
+    vague_req = (
+        "Build a modern booking platform for our yoga studio soon. "
+        "Make it sleek and cheap with nice UI and mobile support."
+    )
+    r = client.post("/api/analyze", json={"request_text": vague_req, "use_llm": False})
+    assert r.status_code == 200
+    data = r.json()
+
+    # Feature 1: Requirement Traceability System
+    traceability = data["traceability"]
+    assert len(traceability) > 0
+    for tr in traceability:
+        assert tr["original_sentence"]
+        assert tr["extracted_requirement"]
+        assert tr["classification"] in ("confirmed", "unclear", "missing")
+        assert tr["verification_status"] in (
+            "verified_quote",
+            "not_stated",
+            "conflict_or_disagreement",
+            "superseded",
+            "user_verified",
+        )
+        assert tr["rationale"]
+        if tr["classification"] in ("confirmed", "unclear") and tr["supporting_evidence"]:
+            assert tr["supporting_evidence"] in vague_req
+
+    # Feature 3: Intelligent Risk & Priority Detection (4-part explanation)
+    risk = data["risk_report"]
+    assert risk["overall_risk"] in ("high", "critical")
+    assert len(risk["items"]) > 0
+    for r_item in risk["items"]:
+        assert r_item["severity"] in ("critical", "high", "medium", "low")
+        assert r_item["what_is_missing_or_unclear"]
+        assert r_item["why_important"]
+        assert r_item["potential_consequence"]
+        assert r_item["recommended_action"]
+
+    # Feature 4: Smart Question Generator 2.0 grouping + impact
+    questions = data["questions"]
+    assert len(questions) > 0
+    valid_groups = {"must_answer", "technical", "design", "business", "optional"}
+    for q in questions:
+        assert q["category_group"] in valid_groups
+        assert q["category_label"]
+        assert q["related_requirement"]
+        assert q["potential_impact"]
+
+    # Feature 6: 5-parameter Quality Score rubric (25 + 25 + 20 + 15 + 15 = 100) updates dynamically on recompute
+    cats = data["readiness"]["quality_categories"]
+    assert len(cats) == 5
+    assert sum(c["weight"] for c in cats) == 100
+    initial_score = data["readiness"]["score"]
+    assert initial_score < 60  # vague request cannot earn high score without evidence
+
+    # Simulate user confirming two unclear/missing items via /api/recompute
+    items = data["review_items"]
+    for it in items:
+        if it["field"] in ("deadline", "budget"):
+            it["status"] = "confirmed"
+            it["quote"] = "20 December" if it["field"] == "deadline" else "$2,500"
+            it["summary"] = "User confirmed"
+            it["detected_by"] = "user"
+            it["source"] = "user"
+    recomp = client.post(
+        "/api/recompute",
+        json={
+            "request_text": vague_req,
+            "replies": [],
+            "items": items,
+            "conflicts": data["conflicts"],
+            "red_flags": data["red_flags"],
+            "spam_report": data["spam_report"],
+            "verification": data["verification"],
+            "dismissed_conflict_ids": [],
+        },
+    )
+    assert recomp.status_code == 200
+    assert recomp.json()["readiness"]["score"] > initial_score
+
+    # Feature 5: Scope Check removed_requirement & optional cost/timeline estimates
+    confirmed_brief = [
+        {"field": "project_type", "label": "Project Type", "value": "Web application", "status": "confirmed", "quotes": ["web app"]},
+        {"field": "pages_or_scope", "label": "Pages / Screens / Size", "value": "8 pages", "status": "confirmed", "quotes": ["8 pages"]},
+        {"field": "features", "label": "Features", "value": "Stripe checkout, booking calendar", "status": "confirmed", "quotes": ["Stripe checkout"]},
+        {"field": "deadline", "label": "Deadline", "value": "20 December", "status": "confirmed", "quotes": ["20 December"]},
+    ]
+    sc_removed = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": confirmed_brief,
+            "new_message": "We changed our mind due to Q4 pivot, please remove the booking calendar and add Apple Pay.",
+            "brief_version": "v1",
+            "use_llm": False,
+        },
+    )
+    assert sc_removed.status_code == 200
+    sc_json = sc_removed.json()
+    assert sc_json["overall_impact_summary"]
+    categories = {it["change_category"] for it in sc_json["items"]}
+    assert "removed_requirement" in categories or "new_requirement" in categories
+    for it in sc_json["items"]:
+        if it["suggested_cost_impact"]:
+            assert "estimate" in it["suggested_cost_impact"].lower() or "optional" in it["suggested_cost_impact"].lower()
+        if it["suggested_timeline_impact"]:
+            assert "estimate" in it["suggested_timeline_impact"].lower() or "optional" in it["suggested_timeline_impact"].lower()
+

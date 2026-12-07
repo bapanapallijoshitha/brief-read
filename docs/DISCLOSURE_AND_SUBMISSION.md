@@ -58,14 +58,14 @@ Prepared for Round 2 (The Build) and Round 3 (The Finish) — Team **HackAgnt**.
 All tests live in `backend/tests/test_briefready.py`, `backend/tests/data/requests_30.json` (30 hand-labelled requests), `backend/tests/data/unseen_10.json` (10 unseen requests), `backend/tests/data/corrections_set.json` (4 self-correction requests), and `backend/tests/data/followup_20.json` (20 follow-up & Round 1 alignment cases). Full per-field precision, recall, confusion tables, and Round 1 plan targets are generated into [`docs/TEST_RESULTS.md`](TEST_RESULTS.md) by `scripts/benchmark.py`.
 
 Latest offline measured run (`pytest -c backend/pytest.ini backend/tests`, no API key):
-- **Total test cases:** **39 / 39 passed**
+- **Total test cases:** **41 / 41 passed**
 - **Untraceable Confirmed/Unclear items across all datasets (64 requests):** **0**
 - **Combined Vague / Missing recall across all 4 datasets:** **118 / 120 (98.3%)** (plan target: >= 90%)
 - **30-request set (`requests_30.json`):** **184 / 187 (98.4%)** label accuracy, **74 / 76 (97.4%)** vague/missing recall
 - **Unseen 10-request set (`unseen_10.json`):** **58 / 60 (96.7%)** label accuracy, **25 / 25 (100.0%)** vague/missing recall
 - **Self-corrections set (`corrections_set.json`):** **11 / 11 (100.0%)** label accuracy, **3 / 3 (100.0%)** superseded recall
 - **Follow-up & plan alignment set (`followup_20.json`):** **71 / 71 (100.0%)** label accuracy, **17 / 17 (100.0%)** vague/missing recall, **6 / 6 (100.0%)** superseded recall
-- **OpenAPI / TypeScript contract test, property-based Unicode verifier tests, scope-check 6-scenario suite (`/api/v1/scope-check`), failure-injection tests, request ID + metrics logging, and Playwright + axe verification** across all tabs, themes (`light`, `dark`, `forced-colors`), and viewports (`320–1600px`) all pass offline.
+- **OpenAPI / TypeScript contract test, property-based Unicode verifier tests, Requirement Traceability / Risk Report / Questions 2.0 / Weighted Quality Score / `removed_requirement` impact tests, scope-check 6-scenario suite (`/api/v1/scope-check`), failure-injection tests, request ID + metrics logging, and Playwright + axe verification** across all 9 tabs (`Questions`, `Review`, `Traceability`, `Brief`, `Risk`, `Approval`, `Versions`, `Scope`, `Checklist`), Dashboard project isolation, themes (`light`, `dark`, `forced-colors`), and viewports (`320–1600px`) all pass offline.
 
 ---
 
@@ -93,10 +93,11 @@ Latest offline measured run (`pytest -c backend/pytest.ini backend/tests`, no AP
 3. **Rule-based nuance without LLM:** In offline/rules-only mode, highly idiomatic phrasing outside the rule patterns and lexicon may fall back to `Missing` until edited by the user or extracted via Gemini.
 4. **Word `.docx` export:** Intentionally deferred; Markdown (`.md`), plain text Copy, and Print-to-PDF exports are shipped.
 
-### The Three Improvements Delivered (Round 2 & Round 3)
-1. **Hybrid AI + Deterministic Rules with Code-Enforced Quote Verification & Offline Fallback:** Fast rule extraction runs first with zero API key needed; optional Gemini extraction runs with PII redaction, strict JSON schema enums, and single-message quote verification (`0` untraceable items across all datasets).
-2. **Client Reply Handling, Self-Corrections & Conflict Detection:** Multi-turn reply updates (`reply_1`–`reply_3`) supersede old claims (`superseded_by`), resolve vague items (`resolved_by_reply`) without lowering readiness when clarified, detect contradictions (`needs_check`), and generate fixed follow-up question templates.
-3. **Compact Draft Brief, 3-Group Checklist, Red-Flag Audit & Scope-Change Guard (`POST /api/v1/scope-check`):** Unresolved Brief fields store empty values with client-word hints (`Client said "..."`), Checklists track `Confirmed`, `To confirm`, and `Watch out for`, and locked briefs compare follow-up messages in a classification table (`in_scope`, `new_item`, `changes_existing`, `unclear`).
+### Upgraded Platform Capabilities
+1. **Requirement Traceability System:** Enclosing sentence extraction, verified quote link, verification status, user review status, final decision rationale, and click-to-highlight jump (`backend/app/intelligence.py`, `TraceabilityPanel`).
+2. **Intelligent Risk & Priority Detection Engine:** Evaluates 6 delivery/cost/dependency/deadline/scope-creep dimensions into `Critical`, `High`, `Medium`, and `Low` risks with 4 structured explanations (`backend/app/intelligence.py`, `RiskAssessmentPanel`).
+3. **Smart Question Generator 2.0 & 5-Parameter Quality Rubric:** Groups questions across 5 decision categories with `potential_impact` and computes a weighted 100-point rubric (`25/25/20/15/15`) purely from evidence-backed requirements (`backend/app/intelligence.py`, `backend/app/output_builder.py`).
+4. **Client Approval, Version Comparison, Change Impact Analysis & Multi-Project Workspaces:** Real recorded client sign-off workflow (`v1, v2...`), `removed_requirement` + optional cost/timeline estimate impact analysis (`backend/app/scope_checker.py`), and strictly isolated project cards in `ProjectDashboard.tsx`.
 
 ### Open-Source Licenses & Attribution
 - Backend: FastAPI, Pydantic, Uvicorn (MIT/BSD); `google-genai` (Apache-2.0); `pytest`, `httpx` (MIT/BSD).

@@ -152,8 +152,18 @@ async function run() {
     await page.locator(".ui-toast").waitFor();
     await page.getByText(/Copied\. When your client replies, paste it here\./i).waitFor();
 
-    // Open every tab cleanly and run Lock brief + Scope check table
-    for (const tabName of ["Review", "Brief", "Checklist", "Questions"]) {
+    // Open every tab cleanly and test Traceability, Risk, Questions Grouping, Approval, Versions & Scope
+    for (const tabName of [
+      "Review",
+      "Traceability",
+      "Brief",
+      "Risk",
+      "Approval",
+      "Versions",
+      "Scope",
+      "Checklist",
+      "Questions",
+    ]) {
       const tab = page.getByRole("tab", { name: new RegExp(`^${tabName}`) });
       await tab.click();
       assert.equal(await tab.getAttribute("aria-selected"), "true");
@@ -161,13 +171,39 @@ async function run() {
         await page.locator(".why-popover summary").first().click();
         await page.locator(".why-popover-body").first().waitFor();
       }
-      if (tabName === "Brief") {
-        await page.getByRole("button", { name: /Lock brief as approved|Update lock/i }).click();
+      if (tabName === "Traceability") {
+        await page.locator("[aria-label='Requirement traceability matrix']").waitFor();
+      }
+      if (tabName === "Risk") {
+        await page.getByRole("heading", { name: /Project Readiness & Risk Report/i }).waitFor();
+      }
+      if (tabName === "Approval") {
+        await page.getByLabel("Client / Reviewer name").fill("Priya Client");
+        await page.getByRole("button", { name: /Approve brief \(Lock baseline\)/i }).click();
+        await page.locator("[aria-label='Client approval history']").waitFor();
+      }
+      if (tabName === "Scope") {
         await page.getByLabel("Later client message for scope check").fill("Also add a blog");
-        await page.getByRole("button", { name: /Check a change/i }).click();
-        await page.locator("[aria-label='Scope check results']").waitFor();
+        await page.getByRole("button", { name: /Check scope impact/i }).click();
+        await page.locator("[aria-label='Scope change impact analysis']").waitFor();
+      }
+      if (tabName === "Questions") {
+        await page.getByRole("button", { name: /Grouped by category/i }).click();
+        await page.getByRole("button", { name: /Ranked priority/i }).click();
       }
     }
+
+    // Multi-project Dashboard & data isolation test
+    await page.getByRole("button", { name: /Dashboard \(/i }).click();
+    await page.getByRole("heading", { name: /Project Workspaces Dashboard/i }).waitFor();
+    await page.getByLabel("New project name").fill("Isolated Alpha Project");
+    await page.getByRole("button", { name: /Create project/i }).click();
+    const emptyAlphaText = await page.locator("textarea").first().inputValue();
+    assert.equal(emptyAlphaText, "", "New project workspace must start isolated and empty");
+    await page.getByRole("button", { name: /Dashboard \(/i }).click();
+    await page.locator(".project-card").filter({ hasText: "Primary Project" }).getByRole("button", { name: /Switch to project|Open workspace/i }).click();
+    const restoredPrimaryText = await page.locator("textarea").first().inputValue();
+    assert.ok(restoredPrimaryText.length > 20, "Switching back must restore Primary Project data");
 
     // Add reply & update brief (verifying reply highlights, origin tags, delta badge, and follow-up copy)
     await page.locator(".reply-box textarea").first().fill("5 pages, we will send the text and photos, need it live by 20 December.");
@@ -213,7 +249,17 @@ async function run() {
         await page.setViewportSize({ width, height: 768 });
         for (const theme of ["light", "dark"]) {
           await page.getByTitle(theme === "light" ? "Light theme" : "Dark theme").click();
-          for (const tabName of ["Questions", "Review", "Brief", "Checklist"]) {
+          for (const tabName of [
+            "Questions",
+            "Review",
+            "Traceability",
+            "Brief",
+            "Risk",
+            "Approval",
+            "Versions",
+            "Scope",
+            "Checklist",
+          ]) {
             if (width >= 960) {
               await page.getByRole("tab", { name: new RegExp(`^${tabName}`) }).click();
             }
