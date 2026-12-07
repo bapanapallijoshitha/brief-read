@@ -1,7 +1,7 @@
 # BriefReady Benchmark & Test Results
 
-- **Generated:** 2026-12-07 07:41 UTC
-- **Commit:** `a7feee5`
+- **Generated:** 2026-12-07 07:48 UTC
+- **Commit:** `d031876`
 - **Mode:** Deterministic rule engine (`use_llm=False`, offline, no API key)
 
 ## Round 1 Plan Targets — Measured Status
@@ -60,7 +60,7 @@
 - **Overall label accuracy:** 58/60 (96.7%)
 - **Vague / Missing recall:** 25/25 (100.0%)
 - **Untraceable Confirmed/Unclear items:** 0
-- **Rule timing:** avg 1.1 ms · max 2.4 ms
+- **Rule timing:** avg 1.1 ms · max 2.6 ms
 
 ### Confusion Table (Actual row vs Predicted column)
 
@@ -99,7 +99,7 @@
 - **Vague / Missing recall:** 2/2 (100.0%)
 - **Superseded recall:** 3/3 (100.0%)
 - **Untraceable Confirmed/Unclear items:** 0
-- **Rule timing:** avg 0.9 ms · max 1.2 ms
+- **Rule timing:** avg 0.7 ms · max 1.2 ms
 
 ### Confusion Table (Actual row vs Predicted column)
 
@@ -134,7 +134,7 @@
 - **Vague / Missing recall:** 17/17 (100.0%)
 - **Superseded recall:** 6/6 (100.0%)
 - **Untraceable Confirmed/Unclear items:** 0
-- **Rule timing:** avg 1.0 ms · max 2.1 ms
+- **Rule timing:** avg 1.0 ms · max 1.6 ms
 
 ### Confusion Table (Actual row vs Predicted column)
 
