@@ -1,0 +1,142 @@
+[
+  {
+    "id": "unseen-01",
+    "style": "informal-chat",
+    "text": "hey!! can u make me a quick portfolio site? nothing fancy, just clean vibes, maybe 4 pages tops. let me know asap",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "visual_style": "unclear",
+      "pages_or_scope": "unclear",
+      "deadline": "unclear",
+      "budget": "missing",
+      "content_owner": "missing"
+    },
+    "expected_vague_or_missing": ["visual_style", "pages_or_scope", "deadline", "budget", "content_owner"]
+  },
+  {
+    "id": "unseen-02",
+    "style": "long-email",
+    "text": "Hello,\n\nWe are launching a neighborhood veterinary clinic next month and need a 6 pages website built on WordPress. It must include an appointment booking system, a contact form, Google Maps location embed, and a customer reviews section. Our clinic manager will send all text and photos before we begin. We want to launch by 18 January 2027 and have set aside $2,400 for this, with 2 rounds of revisions included before going live on our own domain.\n\nThanks!",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "pages_or_scope": "confirmed",
+      "platform_or_stack": "confirmed",
+      "features": "confirmed",
+      "content_owner": "confirmed",
+      "deadline": "confirmed",
+      "budget": "confirmed",
+      "revisions": "confirmed"
+    },
+    "expected_vague_or_missing": []
+  },
+  {
+    "id": "unseen-03",
+    "style": "super-short",
+    "text": "Need an iOS app.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "pages_or_scope": "missing",
+      "features": "missing",
+      "deadline": "missing",
+      "budget": "missing",
+      "content_owner": "missing"
+    },
+    "expected_vague_or_missing": ["pages_or_scope", "features", "deadline", "budget", "content_owner"]
+  },
+  {
+    "id": "unseen-04",
+    "style": "mixed-negation",
+    "text": "Looking for a Shopify store with checkout, search bar, and newsletter signup. No login needed for buyers. Budget is 35 thousand rupees, need it within 3 weeks.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "platform_or_stack": "confirmed",
+      "features": "confirmed",
+      "budget": "confirmed",
+      "deadline": "confirmed",
+      "content_owner": "missing"
+    },
+    "expected_vague_or_missing": ["content_owner"]
+  },
+  {
+    "id": "unseen-05",
+    "style": "hedged-chat",
+    "text": "Hi, we might rebuild our SaaS web application in Next.js. We may need Stripe subscriptions and maybe analytics if possible. Target date 07/08.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "platform_or_stack": "confirmed",
+      "features": "unclear",
+      "deadline": "unclear",
+      "budget": "missing"
+    },
+    "expected_vague_or_missing": ["features", "deadline", "budget"]
+  },
+  {
+    "id": "unseen-06",
+    "style": "design-brief",
+    "text": "Need a brand identity and 12 screens in Figma for our fintech startup. Follow our style guide. Delivered as Figma file by 2027-03-10. Budget €1,800. We'll provide all copy.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "pages_or_scope": "confirmed",
+      "platform_or_stack": "confirmed",
+      "visual_style": "confirmed",
+      "hosting_or_deployment": "confirmed",
+      "deadline": "confirmed",
+      "budget": "confirmed",
+      "content_owner": "confirmed"
+    },
+    "expected_vague_or_missing": []
+  },
+  {
+    "id": "unseen-07",
+    "style": "content-request",
+    "text": "Looking for 8 blog posts and product descriptions for our bakery website. Need them polished and SEO-friendly, affordable rate, no rush.",
+    "expected_labels": {
+      "pages_or_scope": "confirmed",
+      "project_type": "confirmed",
+      "visual_style": "unclear",
+      "budget": "unclear",
+      "deadline": "unclear",
+      "content_owner": "missing"
+    },
+    "expected_vague_or_missing": ["visual_style", "budget", "deadline", "content_owner"]
+  },
+  {
+    "id": "unseen-08",
+    "style": "vague-red-flags",
+    "text": "Want something like Airbnb for local studios. Should be easy for you, pay later after launch, and unlimited revisions until I'm happy.",
+    "expected_labels": {
+      "features": "unclear",
+      "revisions": "unclear",
+      "deadline": "missing",
+      "budget": "missing"
+    },
+    "expected_vague_or_missing": ["features", "revisions", "deadline", "budget"]
+  },
+  {
+    "id": "unseen-09",
+    "style": "conversational-mixed",
+    "text": "Can you build a React dashboard with user accounts, REST API, and dark mode? Hosted on Render. Launch by tomorrow! Budget 2.5 lakh.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "platform_or_stack": "confirmed",
+      "features": "confirmed",
+      "hosting_or_deployment": "confirmed",
+      "deadline": "confirmed",
+      "budget": "confirmed",
+      "pages_or_scope": "missing"
+    },
+    "expected_vague_or_missing": ["pages_or_scope"]
+  },
+  {
+    "id": "unseen-10",
+    "style": "contradictory-short",
+    "text": "Build a Webflow landing page, 4 pages: home, contact. 1 round of revisions, actually unlimited revisions. Budget $800.",
+    "expected_labels": {
+      "platform_or_stack": "confirmed",
+      "project_type": "confirmed",
+      "pages_or_scope": "confirmed",
+      "budget": "confirmed"
+    },
+    "expected_vague_or_missing": ["deadline", "content_owner"]
+  }
+]

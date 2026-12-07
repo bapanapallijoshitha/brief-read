@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import logging
+import os
+import re
+import time
+import uuid
+from collections import defaultdict, deque
+from pathlib import Path
+from typing import Deque, Dict, List
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from .analyzer import analyze_request, recompute_from_edits
+from .scope_checker import run_scope_check
+from .schemas import (
+    AnalyzeRequest,
+    AnalyzeResponse,
+    MAX_REPLY_LENGTH,
+    MAX_REQUEST_LENGTH,
+    RecomputeRequest,
+    ScopeCheckRequest,
+    ScopeCheckResponse,
+)
+
+# Load backend/.env reliably regardless of working directory
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+load_dotenv()
+
+logger = logging.getLogger(__name__)
+
+app = FastAPI(
+    title="BriefReady API",
+    description="Honest client-request intake analyzer with code-verified quotes, conflict detection, and reply-to-update.",
+    version="1.0.0",
+)
+
+_allowed_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "ALLOWED_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if origin.strip()
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_allowed_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Request-ID"],
+    expose_headers=["X-Request-ID"],
+)
+
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
+
+
+@app.middleware("http")
+async def request_id_and_metrics_middleware(request: Request, call_next):
+    incoming_id = request.headers.get("X-Request-ID", "").strip()
+    request_id = incoming_id if _SAFE_REQUEST_ID_RE.match(incoming_id) else uuid.uuid4().hex[:12]
+    request.state.request_id = request_id
+    started = time.monotonic()
+    response = await call_next(request)
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    response.headers["X-Request-ID"] = request_id
+    logger.info(
+        "http_request request_id=%s method=%s path=%s status=%d latency_ms=%d",
+        request_id,
+        request.method,
+        request.url.path,
+        response.status_code,
+        elapsed_ms,
+    )
+    return response
+
+# Simple in-memory sliding-window rate limiter (per client IP) for abuse protection
+_RATE_LIMIT_WINDOW_SEC = 60
+_RATE_LIMIT_MAX_REQUESTS = 60
+_request_buckets: Dict[str, Deque[float]] = defaultdict(deque)
+
+
+def _get_client_ip(request: Request) -> str:
+    trust_proxy = os.getenv("TRUST_PROXY", "").lower() in ("1", "true", "yes")
+    if trust_proxy:
+        xff = request.headers.get("x-forwarded-for", "").strip()
+        if xff:
+            first_ip = xff.split(",")[0].strip()
+            if first_ip:
+                return first_ip
+    return request.client.host if request.client else "unknown"
+
+
+def _evict_stale_buckets(now: float) -> None:
+    stale_keys = [
+        ip
+        for ip, dq in _request_buckets.items()
+        if not dq or (now - dq[-1] > _RATE_LIMIT_WINDOW_SEC)
+    ]
+    for ip in stale_keys:
+        del _request_buckets[ip]
+
+
+def _check_rate_limit(request: Request) -> None:
+    if os.getenv("DISABLE_RATE_LIMIT", "").lower() in ("1", "true", "yes"):
+        return
+    client_ip = _get_client_ip(request)
+    now = time.monotonic()
+    _evict_stale_buckets(now)
+
+    bucket = _request_buckets[client_ip]
+    while bucket and now - bucket[0] > _RATE_LIMIT_WINDOW_SEC:
+        bucket.popleft()
+    if len(bucket) >= _RATE_LIMIT_MAX_REQUESTS:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests. Please wait a few seconds and try again.",
+        )
+    bucket.append(now)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    """Return strict 422 details without ever echoing raw client input text."""
+    request_id = getattr(request.state, "request_id", None) or uuid.uuid4().hex[:12]
+    safe_errors: List[Dict[str, str]] = []
+    for err in exc.errors():
+        loc = ".".join(str(p) for p in err.get("loc", ()) if p != "body") or "body"
+        err_type = str(err.get("type", "validation_error"))
+        msg = str(err.get("msg", "Invalid value"))
+        # Strip any Pydantic echoed value substrings if present inside msg
+        if "Value error," in msg:
+            msg = msg.replace("Value error,", "").strip()
+        safe_errors.append({"field": loc, "type": err_type, "message": msg})
+    summary = "; ".join(f"{e['field']}: {e['message']}" for e in safe_errors[:3]) or "Invalid request payload."
+    logger.warning(
+        "validation_error request_id=%s path=%s error_count=%d",
+        request_id,
+        request.url.path,
+        len(safe_errors),
+    )
+    return JSONResponse(
+        status_code=422,
+        headers={"X-Request-ID": request_id},
+        content={
+            "detail": summary,
+            "errors": safe_errors,
+            "request_id": request_id,
+        },
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    request_id = getattr(request.state, "request_id", None) or uuid.uuid4().hex[:12]
+    logger.error(
+        "unhandled_error request_id=%s path=%s error_type=%s",
+        request_id,
+        request.url.path,
+        type(exc).__name__,
+    )
+    return JSONResponse(
+        status_code=500,
+        headers={"X-Request-ID": request_id},
+        content={
+            "detail": "An unexpected error occurred while processing the request.",
+            "request_id": request_id,
+        },
+    )
+
+
+@app.get("/")
+def root() -> Dict[str, object]:
+    return {
+        "service": "briefready-api",
+        "status": "ok",
+        "health": "/health",
+        "docs": "/docs",
+        "frontend_dev_url": "http://localhost:5173",
+    }
+
+
+@app.get("/health")
+def health(request: Request) -> Dict[str, object]:
+    llm_enabled = os.getenv("LLM_ENABLED", "true").lower() not in ("0", "false", "no")
+    return {
+        "status": "ok",
+        "service": "briefready-api",
+        "llm_configured": bool(llm_enabled and os.getenv("GEMINI_API_KEY", "").strip()),
+        "llm_enabled": llm_enabled,
+        "storage": "none",
+        "max_request_length": MAX_REQUEST_LENGTH,
+        "max_reply_length": MAX_REPLY_LENGTH,
+        "request_id": getattr(request.state, "request_id", None),
+    }
+
+
+@app.post("/api/analyze", response_model=AnalyzeResponse)
+def analyze_endpoint(payload: AnalyzeRequest, request: Request) -> AnalyzeResponse:
+    _check_rate_limit(request)
+    rid = getattr(request.state, "request_id", None)
+    try:
+        res = analyze_request(payload)
+        res.request_id = rid
+        logger.info(
+            "analyze_metrics request_id=%s items=%d conflicts=%d red_flags=%d mode=%s latency_ms=%d fallback=%s",
+            rid,
+            len(res.review_items),
+            len(res.conflicts),
+            len(res.red_flags),
+            res.verification.analysis_mode,
+            res.evidence.latency_ms,
+            res.verification.fallback_code or "none",
+        )
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/recompute", response_model=AnalyzeResponse)
+def recompute_endpoint(payload: RecomputeRequest, request: Request) -> AnalyzeResponse:
+    _check_rate_limit(request)
+    rid = getattr(request.state, "request_id", None)
+    try:
+        res = recompute_from_edits(payload)
+        res.request_id = rid
+        logger.info(
+            "recompute_metrics request_id=%s items=%d conflicts=%d",
+            rid,
+            len(res.review_items),
+            len(res.conflicts),
+        )
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/scope-check", response_model=ScopeCheckResponse)
+@app.post("/api/scope-check", response_model=ScopeCheckResponse)
+def scope_check_endpoint(payload: ScopeCheckRequest, request: Request) -> ScopeCheckResponse:
+    _check_rate_limit(request)
+    rid = getattr(request.state, "request_id", None)
+    try:
+        res = run_scope_check(payload)
+        res.request_id = rid
+        logger.info(
+            "scope_check_metrics request_id=%s items=%d in_scope=%d new=%d changed=%d unclear=%d",
+            rid,
+            len(res.items),
+            res.in_scope_count,
+            res.new_item_count,
+            res.changes_existing_count,
+            res.unclear_count,
+        )
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -1,0 +1,340 @@
+export type Category =
+  | "deliverable"
+  | "feature"
+  | "constraint"
+  | "date"
+  | "responsibility"
+  | "budget"
+  | "context";
+
+export type ReasonCode =
+  | "explicit"
+  | "vague_term"
+  | "hedged"
+  | "negated"
+  | "missing_value"
+  | "reference_only"
+  | "context_only"
+  | "disagreement";
+
+export type ConfidenceLevel = "high" | "medium" | "check";
+export type ItemSource = "rules" | "model" | "both" | "user";
+
+export interface EvidenceSummary {
+  rules_only: number;
+  model_only: number;
+  both: number;
+  discarded_unverified: number;
+  disagreements: number;
+  model_name: string | null;
+  prompt_version: string;
+  latency_ms: number;
+}
+
+export type ItemStatus = "confirmed" | "unclear" | "missing";
+export type DisplayStatus =
+  | "confirmed"
+  | "unclear"
+  | "missing"
+  | "needs_check"
+  | "superseded"
+  | "resolved_by_reply";
+export type QuoteSource = "request" | "reply" | "reply_1" | "reply_2" | "reply_3";
+export type ChangeType = "new" | "resolved" | "clarified" | "updated" | "unchanged";
+
+export interface QuoteSpan {
+  start: number;
+  end: number;
+  source: QuoteSource;
+  text: string;
+}
+
+export interface ReviewItem {
+  id: string;
+  category: Category;
+  field: string;
+  field_label: string;
+  status: ItemStatus;
+  summary: string;
+  quote: string | null;
+  quote_span: QuoteSpan | null;
+  detected_by: "rules" | "llm" | "both" | "user";
+  source?: ItemSource;
+  note: string | null;
+  negation_detected: boolean;
+  disagreement: boolean;
+  needs_user_check: boolean;
+  change_type: ChangeType | null;
+  previous_status: ItemStatus | null;
+  rule_id?: string | null;
+  reason_code?: ReasonCode | null;
+  cue_word?: string | null;
+  confidence?: ConfidenceLevel;
+  is_context?: boolean;
+  deliverable_group?: string | null;
+  normalized_value?: number | null;
+  speaker?: string | null;
+  turn_index?: number | null;
+  is_quoted?: boolean;
+  superseded_by?: string | null;
+  correction_cue?: string | null;
+  display_status?: DisplayStatus;
+  conflict_reason?: string | null;
+  ambiguous_correction?: boolean;
+  resolved_by_reply?: boolean;
+  resolved_by_item_id?: string | null;
+  previous_quote?: string | null;
+  // Client-side preservation when edited by user
+  original_status?: ItemStatus;
+  original_summary?: string;
+  original_quote?: string | null;
+  original_detected_by?: "rules" | "llm" | "both" | "user";
+}
+
+export interface ConflictItem {
+  id: string;
+  field: string;
+  field_label: string;
+  summary: string;
+  quote_a: string;
+  span_a: QuoteSpan;
+  quote_b: string;
+  span_b: QuoteSpan;
+  severity: "high" | "medium";
+}
+
+export interface BriefField {
+  field: string;
+  label: string;
+  value: string;
+  status: "confirmed" | "to_be_confirmed";
+  quotes: string[];
+  unclear_hint?: string | null;
+  unclear_quote?: string | null;
+  section?: string | null;
+  edited_by_user?: boolean;
+}
+
+export interface ChecklistItem {
+  id: string;
+  text: string;
+  checked: boolean;
+  quote: string | null;
+  source: QuoteSource | null;
+  status: "confirmed" | "to_confirm";
+  field?: string | null;
+  reason?: string | null;
+  impact?: "high" | "medium" | "low" | null;
+}
+
+export interface QuestionItem {
+  id: string;
+  field: string;
+  field_label: string;
+  priority: "high" | "medium" | "low";
+  rank: number;
+  question: string;
+  reason: string;
+  basis_quote: string | null;
+  answered_by_reply: boolean;
+  resolved_quote?: string | null;
+  resolved_source?: QuoteSource | null;
+}
+
+export interface QuestionTemplateParts {
+  intro: string;
+  outro: string;
+  item_separator: string;
+  empty_text: string;
+}
+
+export interface ReplyDiffRow {
+  field: string;
+  field_label: string;
+  previous_status: ItemStatus;
+  new_status: ItemStatus;
+  source: QuoteSource | null;
+  previous_quote?: string | null;
+  quote: string | null;
+  changed: boolean;
+}
+
+export interface ReplySummaryStats {
+  resolved_count: number;
+  changed_count: number;
+  new_unclear_count: number;
+  still_open_count: number;
+  answered_questions_count: number;
+  summary_text: string;
+}
+
+export type RedFlagSeverity = "info" | "warning" | "serious";
+
+export interface RedFlag {
+  phrase: string;
+  quote_span: QuoteSpan;
+  reason: string;
+  severity?: RedFlagSeverity;
+  field?: string | null;
+  rule_id?: string | null;
+  related_question_id?: string | null;
+}
+
+export type SpamCategory =
+  | "payment_scam"
+  | "phishing_link"
+  | "off_platform_bait"
+  | "bulk_seo_spam"
+  | "gibberish";
+
+export type SpamRiskLevel = "none" | "low" | "high";
+
+export interface SpamSignal {
+  rule_id: string;
+  category: SpamCategory;
+  quote: string;
+  quote_span: QuoteSpan;
+  reason: string;
+  severity: "warning" | "serious";
+}
+
+export interface SpamReport {
+  is_spam_likely: boolean;
+  risk_level: SpamRiskLevel;
+  score: number;
+  signals: SpamSignal[];
+  summary: string;
+}
+
+export interface ReadinessBreakdownItem {
+  field: string;
+  label: string;
+  weight: number;
+  earned: number;
+  status: ItemStatus;
+}
+
+export interface ReadinessScore {
+  score: number;
+  max_score: number;
+  grade_label: string;
+  formula_summary: string;
+  penalties: string[];
+  breakdown: ReadinessBreakdownItem[];
+  previous_score?: number | null;
+  score_delta?: number | null;
+  delta_summary?: string | null;
+  delta_reasons?: string[];
+}
+
+export type FallbackCode =
+  | "no_key"
+  | "disabled"
+  | "timeout"
+  | "rate_limited"
+  | "bad_json"
+  | "auth"
+  | "other";
+
+export interface VerificationStats {
+  llm_attempted: boolean;
+  llm_succeeded: boolean;
+  llm_raw_items: number;
+  llm_verified_items: number;
+  llm_dropped_unverified: number;
+  dropped_quotes: string[];
+  analysis_mode: "hybrid" | "rules_only" | "hybrid_fallback";
+  model_name: string | null;
+  fallback_code: FallbackCode | null;
+  fallback_reason: string | null;
+}
+
+export interface LanguageNotice {
+  is_english_likely: boolean;
+  confidence: "high" | "low";
+  message: string | null;
+}
+
+export interface AnalyzeResponse {
+  normalized_request: string;
+  normalized_reply: string | null;
+  normalized_replies: string[];
+  review_items: ReviewItem[];
+  conflicts: ConflictItem[];
+  brief: BriefField[];
+  checklist_confirmed: ChecklistItem[];
+  checklist_to_confirm: ChecklistItem[];
+  questions: QuestionItem[];
+  resolved_questions: QuestionItem[];
+  question_templates: Record<string, string>;
+  question_template_parts: Record<string, QuestionTemplateParts>;
+  reply_diff: ReplyDiffRow[];
+  red_flags: RedFlag[];
+  spam_report?: SpamReport;
+  readiness: ReadinessScore;
+  verification: VerificationStats;
+  evidence?: EvidenceSummary;
+  language_notice: LanguageNotice;
+  diff_summary: string | null;
+  reply_summary?: ReplySummaryStats | null;
+  request_id?: string | null;
+}
+
+export interface SamplePreset {
+  id: string;
+  label: string;
+  description?: string;
+  request: string;
+  reply?: string;
+}
+
+export type ScopeClassification = "in_scope" | "new_item" | "changes_existing" | "unclear";
+
+export interface ScopeCheckItem {
+  id: string;
+  field: string;
+  field_label: string;
+  classification: ScopeClassification;
+  quote: string;
+  quote_span: QuoteSpan;
+  related_brief_field: string | null;
+  related_existing_value: string | null;
+  suggested_response: string;
+  reason_code?: ReasonCode | null;
+}
+
+export interface ScopeCheckResponse {
+  normalized_message: string;
+  brief_version: string | null;
+  items: ScopeCheckItem[];
+  in_scope_count: number;
+  new_item_count: number;
+  changes_existing_count: number;
+  unclear_count: number;
+  suggested_reply: string;
+  request_id?: string | null;
+}
+
+export interface ApprovedBriefLock {
+  version: string;
+  lockedAt: string;
+  brief: BriefField[];
+}
+
+export interface BriefVersionEntry {
+  id: string;
+  label: string;
+  timestamp: string;
+  score: number;
+  brief: BriefField[];
+}
+
+export interface VersionDiffRow {
+  field: string;
+  label: string;
+  beforeValue: string;
+  beforeStatus: "confirmed" | "to_be_confirmed" | "none";
+  afterValue: string;
+  afterStatus: "confirmed" | "to_be_confirmed" | "none";
+  changed: boolean;
+}

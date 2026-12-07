@@ -1,0 +1,256 @@
+[
+  {
+    "id": "fu-01",
+    "style": "pet-walkers-red-flags",
+    "text": "Create a sleek mobile app like Uber for local pet walkers. Should be easy, cheap rate, unlimited revisions until we're happy, and we'll figure out the rest later.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "visual_style": "unclear",
+      "budget": "unclear",
+      "revisions": "unclear",
+      "pages_or_scope": "missing",
+      "features": "missing",
+      "deadline": "missing",
+      "content_owner": "missing",
+      "definition_of_done": "missing"
+    },
+    "expected_vague_or_missing": ["visual_style", "budget", "revisions", "pages_or_scope", "features", "deadline", "content_owner", "definition_of_done"]
+  },
+  {
+    "id": "fu-02",
+    "style": "modern-website-plus-reply",
+    "text": "Build a modern website quickly",
+    "replies": ["5 pages, we will send the text and photos, need it live by 20 December."],
+    "expected_labels": {
+      "project_type": "confirmed",
+      "pages_or_scope": "confirmed",
+      "content_owner": "confirmed",
+      "deadline": "confirmed",
+      "visual_style": "unclear"
+    },
+    "expected_vague_or_missing": ["visual_style"]
+  },
+  {
+    "id": "fu-03",
+    "style": "reply-correction-no-conflict",
+    "text": "3-page site by 20 December",
+    "replies": ["Actually make it 6 pages, we need it by 10 December"],
+    "expected_labels": {
+      "pages_or_scope": "confirmed",
+      "deadline": "confirmed"
+    },
+    "expected_vague_or_missing": [],
+    "expected_superseded": [
+      { "field": "pages_or_scope", "quote_contains": "3-page" },
+      { "field": "deadline", "quote_contains": "20 december" }
+    ]
+  },
+  {
+    "id": "fu-04",
+    "style": "non-actionable-reply",
+    "text": "Build a 5-page website",
+    "replies": ["Thanks, will check and get back"],
+    "expected_labels": {
+      "project_type": "confirmed",
+      "pages_or_scope": "confirmed",
+      "deadline": "missing"
+    },
+    "expected_vague_or_missing": ["deadline"]
+  },
+  {
+    "id": "fu-05",
+    "style": "style-reference-and-number-word-revisions",
+    "text": "Build a modern website quickly. Revisions: unlimited",
+    "replies": ["Modern means like apple.com. Two revision rounds."],
+    "expected_labels": {
+      "project_type": "confirmed",
+      "visual_style": "confirmed",
+      "revisions": "confirmed",
+      "deadline": "unclear"
+    },
+    "expected_vague_or_missing": ["deadline"]
+  },
+  {
+    "id": "fu-06",
+    "style": "two-replies-second-supersedes-first",
+    "text": "Build a website",
+    "replies": ["5 pages, budget $500", "Actually 8 pages, budget $900"],
+    "expected_labels": {
+      "project_type": "confirmed",
+      "pages_or_scope": "confirmed",
+      "budget": "confirmed"
+    },
+    "expected_vague_or_missing": [],
+    "expected_superseded": [
+      { "field": "pages_or_scope", "quote_contains": "5 pages" },
+      { "field": "budget", "quote_contains": "$500" }
+    ]
+  },
+  {
+    "id": "fu-07",
+    "style": "html-xss-reply-stays-text",
+    "text": "Build a website",
+    "replies": ["<b>4 pages</b> by 15 January <script>alert(1)</script>"],
+    "expected_labels": {
+      "project_type": "confirmed",
+      "pages_or_scope": "confirmed",
+      "deadline": "confirmed"
+    },
+    "expected_vague_or_missing": []
+  },
+  {
+    "id": "fu-08",
+    "style": "same-msg-login-correction",
+    "text": "Build a single-page React website with 5 pages, dark mode, and contact form. No login needed. Wait—user accounts are required. Need it ASAP.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "platform_or_stack": "confirmed",
+      "features": "confirmed",
+      "deadline": "unclear"
+    },
+    "expected_vague_or_missing": ["deadline"],
+    "expected_superseded": [
+      { "field": "features", "quote_contains": "login" }
+    ]
+  },
+  {
+    "id": "fu-09",
+    "style": "context-vs-requirements",
+    "text": "I run a bakery with 3 locations. Need a 4-page website by 15 November.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "pages_or_scope": "confirmed",
+      "deadline": "confirmed"
+    },
+    "expected_vague_or_missing": []
+  },
+  {
+    "id": "fu-10",
+    "style": "hedged-budget-feature",
+    "text": "Build a website for our dental clinic. Maybe add online payments if possible. Budget around $2,000.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "features": "unclear",
+      "budget": "confirmed"
+    },
+    "expected_vague_or_missing": ["features"]
+  },
+  {
+    "id": "fu-11",
+    "style": "number-words-rounds-of-changes",
+    "text": "Design a logo with three rounds of edits and source files included. Budget $400.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "revisions": "confirmed",
+      "definition_of_done": "confirmed",
+      "budget": "confirmed"
+    },
+    "expected_vague_or_missing": []
+  },
+  {
+    "id": "fu-12",
+    "style": "standalone-2-rounds-reply",
+    "text": "Need a 5-page WordPress site.",
+    "replies": ["2 rounds, we provide all content, deadline 12 January."],
+    "expected_labels": {
+      "project_type": "confirmed",
+      "platform_or_stack": "confirmed",
+      "pages_or_scope": "confirmed",
+      "revisions": "confirmed",
+      "content_owner": "confirmed",
+      "deadline": "confirmed"
+    },
+    "expected_vague_or_missing": []
+  },
+  {
+    "id": "fu-13",
+    "style": "cheap-budget-resolved-in-reply",
+    "text": "Build a mobile app on a cheap budget.",
+    "replies": ["Our budget is $3,500 and we need iOS and Android."],
+    "expected_labels": {
+      "project_type": "confirmed",
+      "budget": "confirmed",
+      "platform_or_stack": "confirmed"
+    },
+    "expected_vague_or_missing": []
+  },
+  {
+    "id": "fu-14",
+    "style": "single-page-website-consistent",
+    "text": "Build a single-page landing page with contact form. Content will be provided by me.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "features": "confirmed",
+      "content_owner": "confirmed"
+    },
+    "expected_vague_or_missing": []
+  },
+  {
+    "id": "fu-15",
+    "style": "ambiguous-slash-date-resolved",
+    "text": "Build a website due 05/06.",
+    "replies": ["Deadline is 6 May 2027."],
+    "expected_labels": {
+      "project_type": "confirmed",
+      "deadline": "confirmed"
+    },
+    "expected_vague_or_missing": []
+  },
+  {
+    "id": "fu-16",
+    "style": "range-scope-unclear",
+    "text": "Need a website with 5-10 pages and dark mode.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "pages_or_scope": "unclear",
+      "features": "confirmed"
+    },
+    "expected_vague_or_missing": ["pages_or_scope"]
+  },
+  {
+    "id": "fu-17",
+    "style": "negation-feature-without-payments",
+    "text": "Create a 4-page portfolio site without payments.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "pages_or_scope": "confirmed",
+      "features": "unclear"
+    },
+    "expected_vague_or_missing": ["features"]
+  },
+  {
+    "id": "fu-18",
+    "style": "change-of-plan-deadline",
+    "text": "Launch date 10 October. Change of plan, push to 25 November.",
+    "expected_labels": {
+      "deadline": "confirmed"
+    },
+    "expected_vague_or_missing": [],
+    "expected_superseded": [
+      { "field": "deadline", "quote_contains": "10 october" }
+    ]
+  },
+  {
+    "id": "fu-19",
+    "style": "vague-scope-few-screens",
+    "text": "Build a flutter app with a few screens and tight budget.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "platform_or_stack": "confirmed",
+      "pages_or_scope": "unclear",
+      "budget": "unclear"
+    },
+    "expected_vague_or_missing": ["pages_or_scope", "budget"]
+  },
+  {
+    "id": "fu-20",
+    "style": "content-project-word-count",
+    "text": "Need 5 blog posts on SaaS onboarding, 2 rounds of revisions, by 30 December.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "revisions": "confirmed",
+      "deadline": "confirmed"
+    },
+    "expected_vague_or_missing": []
+  }
+]

@@ -1,0 +1,587 @@
+from __future__ import annotations
+
+import time
+from typing import Dict, List, Optional, Tuple
+from .conflict_detector import detect_conflicts
+from .lexicon import CORE_FIELDS_ORDER, FIELD_META
+from .llm_adapter import PROMPT_VERSION, extract_with_gemini
+from .normalizer import detect_language_notice, normalize_optional_text, normalize_text
+from .output_builder import (
+    build_brief,
+    build_checklist,
+    build_question_templates,
+    build_questions,
+    build_reply_diff,
+    compute_readiness_score,
+)
+from .quote_verifier import verify_quote
+from .rule_engine import detect_spam_signals, run_rule_engine
+from .schemas import (
+    AnalyzeRequest,
+    AnalyzeResponse,
+    ConflictItem,
+    EvidenceSummary,
+    FieldName,
+    ItemStatus,
+    QuoteSource,
+    QuoteSpan,
+    ReasonCode,
+    RecomputeRequest,
+    ReplyDiffRow,
+    ReplySummaryStats,
+    ReviewItem,
+    VerificationStats,
+)
+
+_REASON_TEMPLATES: Dict[ReasonCode, str] = {
+    "explicit": "Explicit requirement or decision stated by the client.",
+    "vague_term": "Vague or subjective wording without measurable criteria — clarify exact requirement.",
+    "hedged": "Tentative or conditional wording — confirm whether required in v1.",
+    "negated": "Negation or exclusion cue detected — verify whether out of scope.",
+    "missing_value": "Mentioned without a specific figure, scope, or date.",
+    "reference_only": "Reference site or comparison mentioned — clarify which features are needed.",
+    "context_only": "Background client context only — not treated as a deliverable requirement.",
+    "disagreement": "Rule engine and model disagreed on status — flagged for human check.",
+}
+
+
+def _template_summary_and_note(
+    field: FieldName,
+    status: ItemStatus,
+    quote: str,
+    reason_code: ReasonCode,
+    cue_word: Optional[str] = None,
+) -> Tuple[str, str]:
+    """Generate deterministic summary and explanation text purely from code templates (no model prose)."""
+    meta = FIELD_META[field]
+    if reason_code == "negated":
+        summary = f"{meta.label}: excluded"
+    elif reason_code == "hedged":
+        summary = f"{meta.label}: hedged"
+    elif reason_code == "reference_only":
+        summary = f"{meta.label}: reference comparison"
+    elif reason_code == "context_only":
+        summary = f"{meta.label}: background"
+    elif status == "unclear":
+        summary = f"{meta.label}: vague"
+    else:
+        summary = f"{meta.label}: confirmed"
+
+    base_reason = _REASON_TEMPLATES.get(reason_code, "Extracted from client wording.")
+    if cue_word:
+        note = f"Cue '{cue_word}' detected. {base_reason}"
+    else:
+        note = base_reason
+    return summary, note
+
+
+def _spans_overlap(a: Optional[QuoteSpan], b: Optional[QuoteSpan]) -> bool:
+    if not a or not b or a.source != b.source:
+        return False
+    return not (a.end <= b.start or b.end <= a.start)
+
+
+def _merge_rule_and_llm_items(
+    rule_items: List[ReviewItem],
+    llm_verified: List[ReviewItem],
+) -> List[ReviewItem]:
+    """Combine deterministic rule items and quote-verified LLM items, flagging disagreements."""
+    merged: List[ReviewItem] = [it.model_copy() for it in rule_items]
+
+    for llm_it in llm_verified:
+        matched_idx: Optional[int] = None
+        for idx, existing in enumerate(merged):
+            if existing.field == llm_it.field and _spans_overlap(existing.quote_span, llm_it.quote_span):
+                matched_idx = idx
+                break
+
+        if matched_idx is not None:
+            existing = merged[matched_idx]
+            existing.detected_by = "both"
+            existing.source = "both"
+            if existing.status == llm_it.status:
+                existing.confidence = (
+                    "check"
+                    if (existing.negation_detected or existing.reason_code in ("negated", "hedged"))
+                    else "high"
+                )
+            else:
+                # Rule engine and LLM disagree on confirmed vs unclear — flag for human review (no model prose)
+                rule_status = existing.status
+                existing.disagreement = True
+                existing.needs_user_check = True
+                existing.status = "unclear"
+                existing.confidence = "check"
+                existing.reason_code = "disagreement"
+                extra = f" Rules said {rule_status}; model said {llm_it.status}."
+                existing.note = f"{existing.note or ''}{extra}".strip()
+        else:
+            merged.append(llm_it)
+
+    return merged
+
+
+def _append_missing_core_decisions(items: List[ReviewItem]) -> List[ReviewItem]:
+    present_fields = {it.field for it in items}
+    result = list(items)
+    for field_name in CORE_FIELDS_ORDER:
+        if field_name not in present_fields:
+            meta = FIELD_META[field_name]
+            result.append(
+                ReviewItem(
+                    id=f"missing-{field_name}",
+                    category=meta.category,
+                    field=field_name,
+                    field_label=meta.label,
+                    status="missing",
+                    summary=f"Not stated: {meta.label}",
+                    quote=None,
+                    quote_span=None,
+                    detected_by="rules",
+                    note=meta.missing_reason,
+                    rule_id="RULE_MISSING_CORE",
+                    reason_code="missing_value",
+                    source="rules",
+                    confidence="medium",
+                )
+            )
+    return result
+
+
+def _best_field_status(items: List[ReviewItem]) -> Dict[FieldName, ItemStatus]:
+    best: Dict[FieldName, ItemStatus] = {}
+    for it in items:
+        if (
+            it.is_context
+            or it.category == "context"
+            or it.superseded_by is not None
+            or it.resolved_by_reply
+        ):
+            continue
+        cur = best.get(it.field)
+        if it.status == "confirmed" and not it.negation_detected:
+            best[it.field] = "confirmed"
+        elif it.status == "unclear" and cur != "confirmed":
+            best[it.field] = "unclear"
+        elif cur is None:
+            best[it.field] = it.status
+    return best
+
+
+def _apply_display_statuses(items: List[ReviewItem], conflicts: List[ConflictItem]) -> None:
+    """Set display_status ('needs_check' for active conflicts, 'superseded', 'resolved_by_reply', else status)."""
+    for it in items:
+        it.conflict_reason = None
+        if it.superseded_by is not None:
+            it.display_status = "superseded"
+            it.needs_user_check = False
+            continue
+        if it.resolved_by_reply:
+            it.display_status = "resolved_by_reply"
+            it.needs_user_check = False
+            continue
+
+        matched_conflict = None
+        for c in conflicts:
+            if it.field != c.field or not it.quote_span:
+                continue
+            if _spans_overlap(it.quote_span, c.span_a) or _spans_overlap(it.quote_span, c.span_b):
+                matched_conflict = c
+                break
+
+        if matched_conflict is not None:
+            it.display_status = "needs_check"
+            it.needs_user_check = True
+            it.conflict_reason = matched_conflict.summary
+        elif it.disagreement:
+            it.display_status = "needs_check"
+            it.needs_user_check = True
+        else:
+            it.display_status = it.status
+            if it.status == "confirmed" and not it.negation_detected and it.reason_code not in ("hedged", "negated"):
+                it.needs_user_check = False
+
+
+def _apply_reply_diff(
+    new_items: List[ReviewItem],
+    prev_items: List[ReviewItem],
+) -> Tuple[List[ReviewItem], str, int, int, int]:
+    """Compare new items against previous analysis, tag change_type, and return (items, summary, resolved, changed, new_unclear)."""
+    prev_status = _best_field_status(prev_items)
+    prev_quotes = {
+        (it.field, (it.quote or "").strip().lower())
+        for it in prev_items
+        if it.quote
+    }
+
+    resolved_count = 0
+    new_unclear_count = 0
+    changed_count = 0
+
+    tagged: List[ReviewItem] = []
+    for it in new_items:
+        copy_it = it.model_copy()
+        p_st = prev_status.get(it.field, "missing")
+        is_from_reply = bool(it.quote_span and it.quote_span.source != "request")
+        q_key = (it.field, (it.quote or "").strip().lower())
+
+        if is_from_reply and not copy_it.superseded_by and not copy_it.resolved_by_reply:
+            copy_it.previous_status = copy_it.previous_status or p_st
+            if p_st in ("missing", "unclear") and copy_it.status == "confirmed":
+                copy_it.change_type = "resolved"
+                resolved_count += 1
+            elif copy_it.change_type == "updated" or (
+                p_st == "confirmed" and copy_it.status == "confirmed" and q_key not in prev_quotes
+            ):
+                copy_it.change_type = "updated"
+                changed_count += 1
+            elif copy_it.status == "unclear" and q_key not in prev_quotes:
+                copy_it.change_type = "clarified"
+                new_unclear_count += 1
+            else:
+                copy_it.change_type = copy_it.change_type or "unchanged"
+        elif not copy_it.change_type:
+            copy_it.change_type = "unchanged"
+        tagged.append(copy_it)
+
+    if resolved_count == 0 and changed_count == 0 and new_unclear_count == 0:
+        summary = "No new details found in this reply"
+    else:
+        parts = []
+        if resolved_count:
+            parts.append(f"resolved {resolved_count}")
+        if changed_count:
+            parts.append(f"changed {changed_count}")
+        if new_unclear_count:
+            parts.append(f"new unclear {new_unclear_count}")
+        summary = ", ".join(parts).capitalize()
+    return tagged, summary, resolved_count, changed_count, new_unclear_count
+
+
+def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
+    """Run the full 6-step BriefReady analysis pipeline."""
+    started = time.monotonic()
+    norm_request = normalize_text(payload.request_text)
+    if not norm_request:
+        raise ValueError("Please paste a client request to analyse.")
+    norm_reply = normalize_optional_text(payload.reply_text)
+    norm_replies: List[str] = []
+    for raw_r in payload.replies[:3]:
+        cleaned_r = normalize_optional_text(raw_r)
+        if cleaned_r:
+            norm_replies.append(cleaned_r)
+
+    named_replies: List[Tuple[QuoteSource, str]] = []
+    if norm_replies:
+        reply_sources: List[QuoteSource] = ["reply_1", "reply_2", "reply_3"]
+        for idx, r_txt in enumerate(norm_replies):
+            named_replies.append((reply_sources[idx], r_txt))
+        if not norm_reply:
+            norm_reply = norm_replies[-1]
+    elif norm_reply:
+        named_replies.append(("reply", norm_reply))
+
+    combined_parts = [norm_request] + [txt for _, txt in named_replies]
+    language_notice = detect_language_notice("\n".join(combined_parts))
+
+    # Step 2a: Always run deterministic rule engine + spam detector
+    rule_items, red_flags = run_rule_engine(
+        norm_request,
+        reply_text=norm_reply if not norm_replies else None,
+        named_replies=named_replies if norm_replies else None,
+    )
+    spam_report = detect_spam_signals(
+        norm_request,
+        reply_text=norm_reply if not norm_replies else None,
+        named_replies=named_replies if norm_replies else None,
+    )
+
+    # Step 2b + Step 3: Optional LLM extraction followed by code-enforced quote verification
+    verification = VerificationStats(analysis_mode="rules_only")
+    verified_llm_items: List[ReviewItem] = []
+
+    if payload.use_llm:
+        verification.llm_attempted = True
+        try:
+            if norm_replies:
+                raw_llm_items, succeeded, model_name, fallback_reason, fallback_code = extract_with_gemini(
+                    norm_request,
+                    None,
+                    replies_list=norm_replies,
+                )
+            else:
+                raw_llm_items, succeeded, model_name, fallback_reason, fallback_code = extract_with_gemini(
+                    norm_request,
+                    norm_reply,
+                )
+            verification.model_name = model_name
+            verification.llm_succeeded = succeeded
+            verification.fallback_reason = fallback_reason
+            verification.fallback_code = fallback_code
+
+            if succeeded:
+                verification.analysis_mode = "hybrid"
+                verification.llm_raw_items = len(raw_llm_items)
+                used_ranges = set()
+                named_sources: List[Tuple[QuoteSource, str]] = list(reversed(named_replies)) + [
+                    ("request", norm_request)
+                ]
+                for idx, raw_it in enumerate(raw_llm_items, start=1):
+                    span = verify_quote(
+                        raw_it.quote,
+                        norm_request,
+                        norm_reply,
+                        used_ranges=used_ranges,
+                        named_sources=named_sources,
+                    )
+                    if span is None:
+                        verification.llm_dropped_unverified += 1
+                        verification.dropped_quotes.append(raw_it.quote)
+                        continue
+                    used_ranges.add((span.source, span.start, span.end))
+
+                    meta = FIELD_META[raw_it.field]
+                    rc: ReasonCode = getattr(raw_it, "reason_code", None) or (
+                        "explicit" if raw_it.status == "confirmed" else "vague_term"
+                    )
+                    cue = getattr(raw_it, "cue_word", None)
+                    tpl_summary, tpl_note = _template_summary_and_note(
+                        raw_it.field, raw_it.status, span.text, rc, cue
+                    )
+                    verified_llm_items.append(
+                        ReviewItem(
+                            id=f"llm-{idx}",
+                            category=raw_it.category,
+                            field=raw_it.field,
+                            field_label=meta.label,
+                            status=raw_it.status,
+                            summary=tpl_summary,
+                            quote=span.text,
+                            quote_span=span,
+                            detected_by="llm",
+                            source="model",
+                            reason_code=rc,
+                            cue_word=cue,
+                            confidence="check" if rc in ("negated", "hedged") else "medium",
+                            negation_detected=(rc == "negated"),
+                            needs_user_check=rc in ("negated", "hedged"),
+                            note=tpl_note,
+                        )
+                    )
+                verification.llm_verified_items = len(verified_llm_items)
+            else:
+                verification.analysis_mode = (
+                    "rules_only" if fallback_code == "disabled" else "hybrid_fallback"
+                )
+        except Exception as exc:
+            verified_llm_items = []
+            verification.llm_succeeded = False
+            verification.analysis_mode = "hybrid_fallback"
+            verification.fallback_code = "other"
+            verification.fallback_reason = (
+                f"other: AI stage error ({type(exc).__name__}); fell back to rule engine."
+            )
+
+    # Step 4: Merge rules + verified LLM items, add missing decisions
+    try:
+        merged_items = _merge_rule_and_llm_items(rule_items, verified_llm_items)
+    except Exception as exc:
+        merged_items = list(rule_items)
+        verification.llm_succeeded = False
+        verification.analysis_mode = "hybrid_fallback"
+        verification.fallback_reason = (
+            f"Merge error ({type(exc).__name__}); fell back to rule engine."
+        )
+    all_items = _append_missing_core_decisions(merged_items)
+
+    # Baseline for reply-to-update comparison if any reply is present and previous_analysis wasn't supplied
+    has_replies = bool(named_replies)
+    previous_analysis = payload.previous_analysis
+    if has_replies and previous_analysis is None:
+        base_req = AnalyzeRequest(
+            request_text=norm_request,
+            reply_text=None,
+            replies=[],
+            use_llm=False,
+        )
+        previous_analysis = analyze_request(base_req)
+
+    diff_summary: Optional[str] = None
+    reply_diff: List[ReplyDiffRow] = []
+    rep_resolved_cnt = 0
+    rep_changed_cnt = 0
+    rep_new_unclear_cnt = 0
+    if has_replies and previous_analysis is not None:
+        all_items, diff_summary, rep_resolved_cnt, rep_changed_cnt, rep_new_unclear_cnt = _apply_reply_diff(
+            all_items, previous_analysis.review_items
+        )
+        reply_diff = build_reply_diff(all_items, previous_analysis.review_items)
+
+    # Clear resolved unlimited-revisions red flags when a later reply confirms a revision cap
+    rev_resolved = any(it.field == "revisions" and it.resolved_by_reply for it in all_items)
+    if rev_resolved:
+        red_flags = [
+            rf
+            for rf in red_flags
+            if not (
+                "unlimited" in rf.phrase.lower()
+                and rf.quote_span.source == "request"
+            )
+        ]
+
+    # Step 5: Conflict detection & display status propagation (needs_check / superseded / resolved_by_reply)
+    conflicts = detect_conflicts(all_items, norm_request, "\n".join(txt for _, txt in named_replies))
+    _apply_display_statuses(all_items, conflicts)
+
+    # Step 6: Build outputs strictly from verified confirmed items + ranked questions
+    brief = build_brief(all_items)
+    chk_confirmed, chk_to_confirm = build_checklist(all_items)
+    prev_questions = previous_analysis.questions if previous_analysis else None
+    questions, resolved_questions = build_questions(
+        all_items, conflicts, prev_questions, red_flags=red_flags
+    )
+    q_templates, q_parts = build_question_templates(questions, has_replies=has_replies)
+    readiness = compute_readiness_score(
+        all_items,
+        conflicts,
+        red_flags,
+        previous_score=previous_analysis.readiness.score if (has_replies and previous_analysis) else None,
+        has_replies=has_replies,
+        reply_diff=reply_diff,
+        spam_report=spam_report,
+    )
+
+    reply_summary: Optional[ReplySummaryStats] = None
+    if has_replies:
+        still_open = len(questions)
+        ans_cnt = len(resolved_questions)
+        if rep_resolved_cnt == 0 and rep_changed_cnt == 0 and rep_new_unclear_cnt == 0:
+            sum_txt = "No new details found in this reply"
+        else:
+            sum_txt = (
+                f"Resolved {rep_resolved_cnt}, changed {rep_changed_cnt}, "
+                f"new unclear {rep_new_unclear_cnt}, still open {still_open}"
+            )
+        diff_summary = sum_txt
+        reply_summary = ReplySummaryStats(
+            resolved_count=rep_resolved_cnt,
+            changed_count=rep_changed_cnt,
+            new_unclear_count=rep_new_unclear_cnt,
+            still_open_count=still_open,
+            answered_questions_count=ans_cnt,
+            summary_text=sum_txt,
+        )
+
+    non_missing = [it for it in all_items if it.status != "missing"]
+    evidence = EvidenceSummary(
+        rules_only=sum(1 for it in non_missing if it.source == "rules"),
+        model_only=sum(1 for it in non_missing if it.source == "model"),
+        both=sum(1 for it in non_missing if it.source == "both"),
+        discarded_unverified=verification.llm_dropped_unverified,
+        disagreements=sum(1 for it in all_items if it.disagreement),
+        model_name=verification.model_name,
+        prompt_version=PROMPT_VERSION,
+        latency_ms=int((time.monotonic() - started) * 1000),
+    )
+
+    return AnalyzeResponse(
+        normalized_request=norm_request,
+        normalized_reply=norm_reply,
+        normalized_replies=norm_replies,
+        review_items=all_items,
+        conflicts=conflicts,
+        brief=brief,
+        checklist_confirmed=chk_confirmed,
+        checklist_to_confirm=chk_to_confirm,
+        questions=questions,
+        resolved_questions=resolved_questions,
+        question_templates=q_templates,
+        question_template_parts=q_parts,
+        reply_diff=reply_diff,
+        red_flags=red_flags,
+        spam_report=spam_report,
+        readiness=readiness,
+        verification=verification,
+        evidence=evidence,
+        language_notice=language_notice,
+        diff_summary=diff_summary,
+        reply_summary=reply_summary,
+    )
+
+
+def recompute_from_edits(payload: RecomputeRequest) -> AnalyzeResponse:
+    """Recompute Brief, Checklist, Questions, Conflicts, and Readiness after user edits review items."""
+    norm_request = normalize_text(payload.request_text)
+    norm_reply = normalize_optional_text(payload.reply_text)
+    norm_replies = [
+        r for r in (normalize_optional_text(raw) for raw in payload.replies[:3]) if r
+    ]
+    combined_parts = [norm_request] + (norm_replies if norm_replies else ([norm_reply] if norm_reply else []))
+    language_notice = detect_language_notice("\n".join(combined_parts))
+
+    all_conflicts = detect_conflicts(
+        payload.items, norm_request, "\n".join(norm_replies) if norm_replies else norm_reply
+    )
+    dismissed = set(payload.dismissed_conflict_ids)
+    conflicts = [c for c in all_conflicts if c.id not in dismissed]
+    _apply_display_statuses(payload.items, conflicts)
+    brief = build_brief(payload.items)
+    chk_confirmed, chk_to_confirm = build_checklist(payload.items)
+    prev_questions = (
+        payload.previous_analysis.questions if payload.previous_analysis else None
+    )
+    questions, resolved_questions = build_questions(
+        payload.items, conflicts, prev_questions, red_flags=payload.red_flags
+    )
+    q_templates, q_parts = build_question_templates(
+        questions,
+        has_replies=bool(norm_replies or norm_reply),
+    )
+    reply_diff = (
+        build_reply_diff(payload.items, payload.previous_analysis.review_items)
+        if payload.previous_analysis is not None
+        else []
+    )
+    spam_rep = payload.spam_report or detect_spam_signals(
+        norm_request,
+        reply_text=norm_reply if not norm_replies else None,
+        named_replies=[("reply_1", r) for r in norm_replies] if norm_replies else None,
+    )
+    readiness = compute_readiness_score(
+        payload.items, conflicts, payload.red_flags, spam_report=spam_rep
+    )
+
+    non_missing = [it for it in payload.items if it.status != "missing"]
+    evidence = EvidenceSummary(
+        rules_only=sum(1 for it in non_missing if it.source == "rules"),
+        model_only=sum(1 for it in non_missing if it.source == "model"),
+        both=sum(1 for it in non_missing if it.source == "both"),
+        discarded_unverified=payload.verification.llm_dropped_unverified if payload.verification else 0,
+        disagreements=sum(1 for it in payload.items if it.disagreement),
+        model_name=payload.verification.model_name if payload.verification else None,
+        prompt_version=PROMPT_VERSION,
+        latency_ms=0,
+    )
+
+    return AnalyzeResponse(
+        normalized_request=norm_request,
+        normalized_reply=norm_reply,
+        normalized_replies=norm_replies,
+        review_items=payload.items,
+        conflicts=conflicts,
+        brief=brief,
+        checklist_confirmed=chk_confirmed,
+        checklist_to_confirm=chk_to_confirm,
+        questions=questions,
+        resolved_questions=resolved_questions,
+        question_templates=q_templates,
+        question_template_parts=q_parts,
+        reply_diff=reply_diff,
+        red_flags=payload.red_flags,
+        spam_report=spam_rep,
+        readiness=readiness,
+        verification=payload.verification or VerificationStats(),
+        evidence=evidence,
+        language_notice=language_notice,
+        diff_summary=None,
+    )

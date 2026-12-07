@@ -1,0 +1,59 @@
+[
+  {
+    "id": "corr-01",
+    "style": "conflict-plus-correction",
+    "text": "Build a single-page React website with 5 pages, dark mode, and contact form. No login needed. Wait—user accounts are required. Need it ASAP.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "platform_or_stack": "confirmed",
+      "features": "confirmed",
+      "deadline": "unclear"
+    },
+    "expected_vague_or_missing": ["deadline"],
+    "expected_superseded": [
+      { "field": "features", "quote_contains": "login" }
+    ],
+    "expect_conflict": true
+  },
+  {
+    "id": "corr-02",
+    "style": "budget-correction",
+    "text": "Need a 5-page WordPress website. Budget 5k. Actually 8k.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "pages_or_scope": "confirmed",
+      "platform_or_stack": "confirmed",
+      "budget": "confirmed"
+    },
+    "expected_vague_or_missing": [],
+    "expected_superseded": [
+      { "field": "budget", "quote_contains": "5k" }
+    ],
+    "expect_conflict": false
+  },
+  {
+    "id": "corr-03",
+    "style": "deadline-correction",
+    "text": "Mobile app for local shoppers. Deadline 10 December, sorry, I mean 20 December.",
+    "expected_labels": {
+      "project_type": "confirmed",
+      "deadline": "confirmed"
+    },
+    "expected_vague_or_missing": [],
+    "expected_superseded": [
+      { "field": "deadline", "quote_contains": "10 december" }
+    ],
+    "expect_conflict": false
+  },
+  {
+    "id": "corr-04",
+    "style": "cue-without-prior-item",
+    "text": "Wait, what is the status?",
+    "expected_labels": {
+      "project_type": "missing"
+    },
+    "expected_vague_or_missing": ["project_type"],
+    "expected_superseded": [],
+    "expect_conflict": false
+  }
+]
