@@ -71,6 +71,7 @@ import type {
   ProjectWorkspace,
   QuestionCategoryGroup,
   QuestionItem,
+  RequirementApprovalStatus,
   ReviewItem,
   ScopeChangeHistoryEntry,
   ScopeCheckResponse,
@@ -438,6 +439,9 @@ export default function App() {
   );
   const [approvalStatus, setApprovalStatus] = useState<ApprovalStatus>(initialActiveProj.approvalStatus ?? "draft");
   const [approvalHistory, setApprovalHistory] = useState<ApprovalRecord[]>(initialActiveProj.approvalHistory ?? []);
+  const [requirementApprovals, setRequirementApprovals] = useState<Record<string, RequirementApprovalStatus>>(
+    initialActiveProj.requirementApprovals ?? {}
+  );
   const [scopeChanges, setScopeChanges] = useState<ScopeChangeHistoryEntry[]>(initialActiveProj.scopeChanges ?? []);
   const [laterMessageText, setLaterMessageText] = useState("");
   const [scopeCheckLoading, setScopeCheckLoading] = useState(false);
@@ -517,6 +521,7 @@ export default function App() {
           versions,
           approvalStatus,
           approvalHistory,
+          requirementApprovals,
           scopeChanges,
         };
       });
@@ -543,6 +548,7 @@ export default function App() {
     lockedBrief,
     approvalStatus,
     approvalHistory,
+    requirementApprovals,
     scopeChanges,
   ]);
 
@@ -571,6 +577,7 @@ export default function App() {
     setVersions(proj.versions ?? []);
     setApprovalStatus(proj.approvalStatus ?? "draft");
     setApprovalHistory(proj.approvalHistory ?? []);
+    setRequirementApprovals(proj.requirementApprovals ?? {});
     setLockedBrief(deriveLockedFromHistory(proj.approvalHistory ?? []));
     setScopeChanges(proj.scopeChanges ?? []);
     setScopeCheckResult(proj.scopeChanges?.[0]?.response ?? null);
@@ -1080,6 +1087,7 @@ export default function App() {
     setLockedBrief(null);
     setApprovalStatus("draft");
     setApprovalHistory([]);
+    setRequirementApprovals({});
     setScopeChanges([]);
     setVersions([]);
     setScopeCheckResult(null);
@@ -3231,9 +3239,16 @@ export default function App() {
                   <ClientApprovalPanel
                     approvalStatus={approvalStatus}
                     approvalHistory={approvalHistory}
+                    traceabilityEntries={analysis.traceability ?? []}
+                    requirementApprovals={requirementApprovals}
                     currentBrief={editableBrief}
                     readinessScore={analysis.readiness.score}
                     onRecordDecision={handleRecordApprovalDecision}
+                    onUpdateRequirementApproval={(reqId, nextSt) => {
+                      setRequirementApprovals((prev) => ({ ...prev, [reqId]: nextSt }));
+                      const tr = analysis.traceability?.find((e) => e.id === reqId);
+                      showToast(`${tr?.req_code || "Requirement"} marked ${nextSt.replace("_", " ")}`);
+                    }}
                   />
                 </div>
 

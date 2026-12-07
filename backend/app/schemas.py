@@ -413,9 +413,13 @@ UserReviewState = Literal["confirmed_by_user", "edited_by_user", "pending_review
 
 class TraceabilityEntry(BaseModel):
     id: str
+    req_code: str = "REQ-001"
     item_id: str
     field: FieldName
     field_label: str
+    related_deliverable: str = "General deliverable"
+    priority_level: Literal["high", "medium", "low"] = "medium"
+    acceptance_criteria: str = "To be confirmed"
     original_sentence: str
     extracted_requirement: str
     classification: ItemStatus
@@ -427,21 +431,26 @@ class TraceabilityEntry(BaseModel):
     user_review_status: UserReviewState
     final_decision: str
     rationale: str
+    is_duplicate: bool = False
+    duplicate_of: Optional[str] = None
 
 
 class RiskItem(BaseModel):
     id: str
     title: str
+    description: str = ""
     field: str
     field_label: str
     severity: RiskLevel
     impact_areas: List[str] = Field(default_factory=list)
+    evidence: str = "Not stated in client request"
     quote: Optional[str] = None
     source: Optional[QuoteSource] = None
     what_is_missing_or_unclear: str
     why_important: str
     potential_consequence: str
     recommended_action: str
+    suggested_question: Optional[str] = None
     related_question_id: Optional[str] = None
 
 
@@ -507,6 +516,9 @@ class ScopeCheckItem(BaseModel):
     exact_change: str = ""
     change_reason: Optional[str] = None
     deliverable_impact: str = ""
+    potential_risks: List[str] = Field(default_factory=list)
+    recommended_action: str = ""
+    approval_status: Literal["pending_approval"] = "pending_approval"
     suggested_cost_impact: Optional[str] = None
     suggested_timeline_impact: Optional[str] = None
     affected_tasks: List[str] = Field(default_factory=list)
@@ -532,6 +544,8 @@ class ScopeCheckResponse(BaseModel):
     changes_existing_count: int = 0
     removed_count: int = 0
     unclear_count: int = 0
+    scope_expansion_detected: bool = False
+    clarification_questions: List[str] = Field(default_factory=list)
     overall_impact_summary: str = ""
     suggested_reply: str
     request_id: Optional[str] = None

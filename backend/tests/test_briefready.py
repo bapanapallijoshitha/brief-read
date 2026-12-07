@@ -1800,10 +1800,14 @@ def test_master_upgrade_traceability_risk_questions_quality_and_scope():
     assert r.status_code == 200
     data = r.json()
 
-    # Feature 1: Requirement Traceability System
+    # Feature 1: Requirement Traceability System (REQ-xxx, deliverable, acceptance criteria, duplicates)
     traceability = data["traceability"]
     assert len(traceability) > 0
     for tr in traceability:
+        assert tr["req_code"].startswith("REQ-")
+        assert tr["related_deliverable"]
+        assert tr["priority_level"] in ("high", "medium", "low")
+        assert tr["acceptance_criteria"]
         assert tr["original_sentence"]
         assert tr["extracted_requirement"]
         assert tr["classification"] in ("confirmed", "unclear", "missing")
@@ -1818,16 +1822,19 @@ def test_master_upgrade_traceability_risk_questions_quality_and_scope():
         if tr["classification"] in ("confirmed", "unclear") and tr["supporting_evidence"]:
             assert tr["supporting_evidence"] in vague_req
 
-    # Feature 3: Intelligent Risk & Priority Detection (4-part explanation)
+    # Feature 3: Intelligent Risk & Priority Detection (description, evidence, suggested_question, 4-part explanation)
     risk = data["risk_report"]
     assert risk["overall_risk"] in ("high", "critical")
     assert len(risk["items"]) > 0
     for r_item in risk["items"]:
         assert r_item["severity"] in ("critical", "high", "medium", "low")
+        assert r_item["description"]
+        assert r_item["evidence"]
         assert r_item["what_is_missing_or_unclear"]
         assert r_item["why_important"]
         assert r_item["potential_consequence"]
         assert r_item["recommended_action"]
+        assert r_item["suggested_question"]
 
     # Feature 4: Smart Question Generator 2.0 grouping + impact
     questions = data["questions"]
@@ -1839,9 +1846,9 @@ def test_master_upgrade_traceability_risk_questions_quality_and_scope():
         assert q["related_requirement"]
         assert q["potential_impact"]
 
-    # Feature 6: 5-parameter Quality Score rubric (25 + 25 + 20 + 15 + 15 = 100) updates dynamically on recompute
+    # Feature 6: 7-parameter Quality Score rubric (20+15+15+15+15+10+10 = 100) updates dynamically on recompute
     cats = data["readiness"]["quality_categories"]
-    assert len(cats) == 5
+    assert len(cats) == 7
     assert sum(c["weight"] for c in cats) == 100
     initial_score = data["readiness"]["score"]
     assert initial_score < 60  # vague request cannot earn high score without evidence
@@ -1893,8 +1900,30 @@ def test_master_upgrade_traceability_risk_questions_quality_and_scope():
     categories = {it["change_category"] for it in sc_json["items"]}
     assert "removed_requirement" in categories or "new_requirement" in categories
     for it in sc_json["items"]:
+        assert it["approval_status"] == "pending_approval"
+        assert it["recommended_action"]
         if it["suggested_cost_impact"]:
             assert "estimate" in it["suggested_cost_impact"].lower() or "optional" in it["suggested_cost_impact"].lower()
         if it["suggested_timeline_impact"]:
             assert "estimate" in it["suggested_timeline_impact"].lower() or "optional" in it["suggested_timeline_impact"].lower()
+
+    # Duplicate requirement detection + Scope expansion + Clarification questions
+    dup_req = "We need a 5-page business website. Please build a 5 page site with a contact form."
+    r_dup = client.post("/api/analyze", json={"request_text": dup_req, "use_llm": False})
+    assert r_dup.status_code == 200
+    assert any(tr["is_duplicate"] for tr in r_dup.json()["traceability"])
+
+    sc_exp = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": confirmed_brief,
+            "new_message": "Can we also add a blog and user login?",
+            "brief_version": "v1",
+            "use_llm": False,
+        },
+    )
+    assert sc_exp.status_code == 200
+    assert sc_exp.json()["scope_expansion_detected"] is True
+    assert len(sc_exp.json()["clarification_questions"]) > 0
+
 

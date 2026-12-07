@@ -298,9 +298,13 @@ export type UserReviewState =
 
 export interface TraceabilityEntry {
   id: string;
+  req_code?: string;
   item_id: string;
   field: string;
   field_label: string;
+  related_deliverable?: string;
+  priority_level?: "high" | "medium" | "low";
+  acceptance_criteria?: string;
   original_sentence: string;
   extracted_requirement: string;
   classification: ItemStatus;
@@ -312,21 +316,26 @@ export interface TraceabilityEntry {
   user_review_status: UserReviewState;
   final_decision: string;
   rationale: string;
+  is_duplicate?: boolean;
+  duplicate_of?: string | null;
 }
 
 export interface RiskItem {
   id: string;
   title: string;
+  description?: string;
   field: string;
   field_label: string;
   severity: RiskLevel;
   impact_areas: string[];
+  evidence?: string;
   quote: string | null;
   source: QuoteSource | null;
   what_is_missing_or_unclear: string;
   why_important: string;
   potential_consequence: string;
   recommended_action: string;
+  suggested_question?: string | null;
   related_question_id: string | null;
 }
 
@@ -398,6 +407,9 @@ export interface ScopeCheckItem {
   exact_change?: string;
   change_reason?: string | null;
   deliverable_impact?: string;
+  potential_risks?: string[];
+  recommended_action?: string;
+  approval_status?: "pending_approval";
   suggested_cost_impact?: string | null;
   suggested_timeline_impact?: string | null;
   affected_tasks?: string[];
@@ -414,12 +426,15 @@ export interface ScopeCheckResponse {
   changes_existing_count: number;
   removed_count?: number;
   unclear_count: number;
+  scope_expansion_detected?: boolean;
+  clarification_questions?: string[];
   overall_impact_summary?: string;
   suggested_reply: string;
   request_id?: string | null;
 }
 
 export type ApprovalStatus = "draft" | "approved" | "changes_requested" | "rejected";
+export type RequirementApprovalStatus = "pending" | "approved" | "rejected" | "needs_clarification";
 
 export interface ApprovalRecord {
   id: string;
@@ -457,6 +472,7 @@ export interface ProjectWorkspace {
   editableQuestions: QuestionItem[];
   approvalStatus: ApprovalStatus;
   approvalHistory: ApprovalRecord[];
+  requirementApprovals?: Record<string, RequirementApprovalStatus>;
   versions: BriefVersionEntry[];
   scopeChanges: ScopeChangeHistoryEntry[];
 }

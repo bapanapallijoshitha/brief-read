@@ -113,6 +113,34 @@ def extract_enclosing_sentence(text: str, start: int, end: int) -> str:
     return text[s_idx:e_idx].strip()
 
 
+def _norm_req_signature(field: str, quote: Optional[str], summary: str) -> str:
+    txt = (quote or summary or "").lower()
+    txt = re.sub(r"[^a-z0-9\s]", " ", txt)
+    tokens = [t for t in txt.split() if t not in {"the", "a", "an", "for", "and", "to", "with", "of", "in", "on"}]
+    return f"{field}::{' '.join(tokens[:8])}"
+
+
+def _deliverable_for_field(field: FieldName, project_type_val: str) -> str:
+    base = project_type_val.strip() or "Project Deliverable"
+    mapping: Dict[str, str] = {
+        "project_type": f"Core Artifact ({base})",
+        "pages_or_scope": f"Pages & Scope ({base})",
+        "features": f"Functional Modules ({base})",
+        "visual_style": f"UI / Visual Design ({base})",
+        "platform_or_stack": "Technical Architecture & Stack",
+        "hosting_or_deployment": "Deployment & Hosting Environment",
+        "integrations": "Third-Party Integrations & APIs",
+        "deadline": "Delivery Schedule & Milestones",
+        "budget": "Commercial Budget & Estimate",
+        "content_owner": "Client Content & Asset Handoff",
+        "revisions": "Review & Revision Cycles",
+        "definition_of_done": "Acceptance & Launch Criteria",
+        "target_audience": "Audience & Positioning Context",
+        "about_client": "Client Background Context",
+    }
+    return mapping.get(field, base)
+
+
 def build_traceability(
     items: List[ReviewItem],
     request_text: str,
@@ -122,9 +150,12 @@ def build_traceability(
     """Build complete per-requirement traceability records anchored to exact source sentences."""
     brief_map: Dict[str, BriefField] = {bf.field: bf for bf in brief}
     all_texts: Dict[QuoteSource, str] = {"request": request_text, **reply_sources}
+    project_type_val = brief_map.get("project_type").value if brief_map.get("project_type") else ""
     entries: List[TraceabilityEntry] = []
+    seen_sigs: Dict[str, str] = {}
 
-    for it in items:
+    for idx, it in enumerate(items, start=1):
+        req_code = f"REQ-{idx:03d}"
         src: Optional[QuoteSource] = it.quote_span.source if it.quote_span else None
         src_text = all_texts.get(src, request_text) if src else ""
 
@@ -169,7 +200,7 @@ def build_traceability(
         elif bf and bf.unclear_hint:
             final_dec = f"To be confirmed — {bf.unclear_hint}"
         else:
-            final_dec = "Pending client confirmation"
+            final_dec = "To be confirmed"
 
         rationale = (
             it.conflict_reason
@@ -177,12 +208,47 @@ def build_traceability(
             or ("Explicit verbatim evidence matched rule." if it.status == "confirmed" else "Needs confirmation.")
         )
 
+        # Acceptance criteria: only from verified non-conflicting client facts, never invented
+        if (
+            it.status == "confirmed"
+            and it.quote
+            and not it.negation_detected
+            and it.display_status != "needs_check"
+            and it.superseded_by is None
+        ):
+            acceptance_criteria = f'Delivered & verified against client requirement: "{it.quote}"'
+        else:
+            acceptance_criteria = "To be confirmed"
+
+        # Duplicate detection on active non-superseded requirements
+        is_duplicate = False
+        duplicate_of: Optional[str] = None
+        if not it.is_context and it.superseded_by is None and it.status != "missing":
+            sig = _norm_req_signature(it.field, it.quote, it.summary)
+            if sig in seen_sigs:
+                is_duplicate = True
+                duplicate_of = seen_sigs[sig]
+            else:
+                seen_sigs[sig] = req_code
+
+        prio = (
+            "high"
+            if it.display_status == "needs_check"
+            or it.negation_detected
+            or FIELD_META[it.field].priority == "high"
+            else ("low" if FIELD_META[it.field].priority == "low" else "medium")
+        )
+
         entries.append(
             TraceabilityEntry(
                 id=f"tr-{it.id}",
+                req_code=req_code,
                 item_id=it.id,
                 field=it.field,
                 field_label=it.field_label,
+                related_deliverable=_deliverable_for_field(it.field, project_type_val),
+                priority_level=prio,
+                acceptance_criteria=acceptance_criteria,
                 original_sentence=orig_sentence,
                 extracted_requirement=it.summary,
                 classification=it.status,
@@ -194,6 +260,8 @@ def build_traceability(
                 user_review_status=usr_status,
                 final_decision=final_dec,
                 rationale=rationale,
+                is_duplicate=is_duplicate,
+                duplicate_of=duplicate_of,
             )
         )
     return entries
@@ -206,30 +274,40 @@ def build_risk_report(
     spam_report: SpamReport,
     questions: List[QuestionItem],
 ) -> RiskReport:
-    """Assess unresolved requirements, conflicts, red flags, and spam across 6 impact dimensions."""
+    """Assess unresolved requirements, conflicts, red flags, and spam across delivery/risk dimensions."""
     q_by_field: Dict[str, str] = {}
+    q_text_by_field: Dict[str, str] = {}
+    q_text_by_id: Dict[str, str] = {}
     for q in questions:
         q_by_field.setdefault(q.field, q.id)
+        q_text_by_field.setdefault(q.field, q.question)
+        q_text_by_id[q.id] = q.question
 
     risks: List[RiskItem] = []
 
     # 1. Conflicts -> Critical risks
     for c in conflicts:
+        cq_id = f"q-{c.id}"
+        cq_txt = q_text_by_id.get(cq_id) or f'Could you confirm which is intended for {c.field_label.lower()}: "{c.quote_a}" or "{c.quote_b}"?'
+        ev = f'"{c.quote_a}" vs "{c.quote_b}"'
         risks.append(
             RiskItem(
                 id=f"risk-{c.id}",
                 title=f"Contradictory {c.field_label.lower()}",
+                description=c.summary,
                 field=c.field,
                 field_label=c.field_label,
                 severity="critical",
                 impact_areas=["delivery", "cost", "deadline", "misunderstanding"],
-                quote=f'"{c.quote_a}" vs "{c.quote_b}"',
+                evidence=ev,
+                quote=ev,
                 source=c.span_a.source,
                 what_is_missing_or_unclear=c.summary,
                 why_important="Conflicting statements cannot both be true during implementation.",
                 potential_consequence="Team may build the wrong scope or deliver on an impossible schedule.",
                 recommended_action=f'Ask the client to confirm "{c.quote_a}" vs "{c.quote_b}" before kickoff.',
-                related_question_id=f"q-{c.id}",
+                suggested_question=cq_txt,
+                related_question_id=cq_id,
             )
         )
 
@@ -240,16 +318,19 @@ def build_risk_report(
             RiskItem(
                 id=f"risk-spam-{idx}",
                 title=f"Suspicious sender signal ({sig.category.replace('_', ' ')})",
+                description=sig.reason,
                 field="spam_risk",
                 field_label="Sender safety",
                 severity=sev,
                 impact_areas=["cost", "misunderstanding"],
+                evidence=f'"{sig.quote}"',
                 quote=sig.quote,
                 source=sig.quote_span.source,
                 what_is_missing_or_unclear=f'Message contains suspicious phrase "{sig.quote}".',
                 why_important=sig.reason,
                 potential_consequence="High risk of check/overpayment fraud, phishing, or wasted effort.",
                 recommended_action="Do not click untrusted links or accept check overpayments; verify identity independently.",
+                suggested_question="Can you verify your company domain and agree to standard platform milestone escrow?",
             )
         )
 
@@ -267,21 +348,26 @@ def build_risk_report(
                 "Lock concrete boundaries before quoting.",
             ),
         )
+        rq_id = rf.related_question_id or q_by_field.get(rf_field)
+        rq_txt = (q_text_by_id.get(rq_id) if rq_id else None) or q_text_by_field.get(rf_field) or meta.missing_question
         risks.append(
             RiskItem(
                 id=f"risk-rf-{idx}",
                 title=f"Commercial/scope red flag: \"{rf.phrase}\"",
+                description=f'Open-ended or risky client wording "{rf.phrase}": {rf.reason}',
                 field=rf_field,
                 field_label=meta.label,
                 severity=sev,
                 impact_areas=areas,
+                evidence=f'"{rf.phrase}"',
                 quote=rf.phrase,
                 source=rf.quote_span.source,
                 what_is_missing_or_unclear=f'Open-ended or risky phrase "{rf.phrase}" ({rf.reason})',
                 why_important=why_imp,
                 potential_consequence=conseq,
                 recommended_action=action,
-                related_question_id=rf.related_question_id or q_by_field.get(rf_field),
+                suggested_question=rq_txt,
+                related_question_id=rq_id,
             )
         )
 
@@ -296,8 +382,8 @@ def build_risk_report(
         and it.display_status != "needs_check"
     }
     seen_fields: set[str] = {c.field for c in conflicts}
-    high_fields = {"project_type", "pages_or_scope", "features", "deadline", "content_owner"}
-    medium_fields = {"budget", "visual_style", "definition_of_done", "platform_or_stack", "integrations"}
+    high_fields = {"project_type", "pages_or_scope", "features", "deadline", "content_owner", "budget"}
+    medium_fields = {"visual_style", "definition_of_done", "platform_or_stack", "integrations", "hosting_or_deployment"}
 
     for it in items:
         if it.superseded_by is not None or it.resolved_by_reply or it.is_context:
@@ -310,7 +396,6 @@ def build_risk_report(
             continue
         seen_fields.add(it.field)
 
-        # Skip duplicating a red-flag item already added cleanly for exact quote
         if it.quote and any(
             r.field == it.field and r.quote and it.quote.lower() in r.quote.lower()
             for r in risks
@@ -338,23 +423,75 @@ def build_risk_report(
             if it.quote
             else (it.note or f"{it.field_label} was not mentioned in the client request.")
         )
+        sq_id = q_by_field.get(it.field)
+        sq_txt = q_text_by_field.get(it.field) or FIELD_META[it.field].missing_question
         risks.append(
             RiskItem(
                 id=f"risk-{it.id}",
                 title=f"{it.field_label} — {'negated/excluded' if it.negation_detected else it.status}",
+                description=what_txt,
                 field=it.field,
                 field_label=it.field_label,
                 severity=sev,
                 impact_areas=areas,
+                evidence=f'"{it.quote}"' if it.quote else "Not stated in client request",
                 quote=it.quote,
                 source=it.quote_span.source if it.quote_span else None,
                 what_is_missing_or_unclear=what_txt,
                 why_important=why_imp,
                 potential_consequence=conseq,
                 recommended_action=action,
-                related_question_id=q_by_field.get(it.field),
+                suggested_question=sq_txt,
+                related_question_id=sq_id,
             )
         )
+
+    # 5. Explicitly flag missing technical specs / unclarified integrations / missing acceptance criteria if absent
+    extra_checks: List[Tuple[FieldName, RiskLevel, str, str, str, str, str]] = [
+        (
+            "platform_or_stack",
+            "medium",
+            "Missing technical specifications",
+            "No target platform, framework, CMS, or hosting stack is confirmed.",
+            "Architecture and third-party dependencies affect licensing and build effort.",
+            "Technical assumptions during build may conflict with client IT policies.",
+            "Confirm preferred tech stack and hosting target before quoting.",
+        ),
+        (
+            "definition_of_done",
+            "medium",
+            "Unclear acceptance criteria",
+            "No concrete acceptance tests, launch sign-off criteria, or handoff definition stated.",
+            "Acceptance criteria prevent endless final sign-off disputes.",
+            "Launch and final milestone payment can stall on subjective quality arguments.",
+            "Define concrete launch, responsiveness, and handoff checks in writing.",
+        ),
+    ]
+    for f_name, r_sev, r_title, r_desc, r_imp, r_cons, r_act in extra_checks:
+        if f_name not in confirmed_fields and f_name not in seen_fields:
+            seen_fields.add(f_name)
+            sq_id = q_by_field.get(f_name)
+            sq_txt = q_text_by_field.get(f_name) or FIELD_META[f_name].missing_question
+            risks.append(
+                RiskItem(
+                    id=f"risk-gap-{f_name}",
+                    title=r_title,
+                    description=r_desc,
+                    field=f_name,
+                    field_label=FIELD_META[f_name].label,
+                    severity=r_sev,
+                    impact_areas=["technical", "delivery", "misunderstanding"],
+                    evidence="Not stated in client request",
+                    quote=None,
+                    source=None,
+                    what_is_missing_or_unclear=r_desc,
+                    why_important=r_imp,
+                    potential_consequence=r_cons,
+                    recommended_action=r_act,
+                    suggested_question=sq_txt,
+                    related_question_id=sq_id,
+                )
+            )
 
     sev_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     risks.sort(key=lambda r: sev_rank.get(r.severity, 3))
@@ -480,11 +617,13 @@ def compute_quality_categories(
         return avg, miss, uncl
 
     specs: List[Tuple[str, str, int, List[FieldName], str]] = [
-        ("requirements_clarity", "Requirements clarity", 25, ["features", "visual_style"], "Confirm required v1 features and share style examples."),
-        ("deliverables_completeness", "Deliverables completeness", 25, ["project_type", "pages_or_scope"], "Confirm deliverable format and exact page/screen list."),
-        ("timeline_clarity", "Timeline clarity", 20, ["deadline", "revisions"], "Agree an exact delivery date and revision round cap."),
-        ("technical_specifications", "Technical specifications", 15, ["platform_or_stack", "definition_of_done", "hosting_or_deployment", "integrations"], "Specify preferred stack/platform, hosting target, and handoff criteria."),
-        ("responsibilities", "Responsibilities", 15, ["content_owner", "budget"], "Confirm who supplies text/assets and the target budget range."),
+        ("requirements_clarity", "Requirement clarity", 20, ["features", "visual_style"], "Confirm required v1 features and share style examples."),
+        ("completeness", "Completeness of project info", 15, ["project_type", "platform_or_stack", "integrations"], "Confirm deliverable type, target stack, and third-party dependencies."),
+        ("deliverables_completeness", "Availability of deliverables", 15, ["project_type", "pages_or_scope", "features"], "Confirm concrete pages, screens, and deliverable list."),
+        ("deadline_clarity", "Deadline clarity", 15, ["deadline"], "Agree an exact delivery date instead of open-ended urgency."),
+        ("budget_clarity", "Budget clarity", 15, ["budget"], "Confirm a numeric budget range or cap before preparing the formal quote."),
+        ("responsibilities", "Responsibility assignment", 10, ["content_owner"], "Confirm who provides copy, photos, and domain assets."),
+        ("acceptance_criteria", "Acceptance criteria", 10, ["definition_of_done", "revisions"], "Define launch handoff checks and revision round limits."),
     ]
 
     categories: List[QualityCategoryScore] = []

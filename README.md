@@ -58,6 +58,30 @@ FastAPI Backend (Python)
   └── 8. scope_checker.py           — Version & follow-up change impact analyzer (in-scope / new / modified / removed / unclear)
 ```
 
+### Three Major Improvements
+1. **Smart Requirement Intelligence (`backend/app/intelligence.py`, `TraceabilityPanel`)**: Assigns unique IDs (`REQ-001`…), links requirements to deliverables and acceptance criteria (`"To be confirmed"` unless verified), flags duplicate claims and contradictory/vague phrasing (`fast`, `modern`, `user-friendly`, `secure`), and summarizes counts across a 6-metric Requirement Traceability Dashboard.
+2. **Intelligent Risk & Clarification Engine (`backend/app/intelligence.py`, `RiskAssessmentPanel`)**: Audits 8 project risk areas (budget, deadline, responsibilities, unclear scope, conflicts, technical specs, unclarified dependencies, acceptance criteria), reports severity (`Low`/`Medium`/`High`/`Critical`), evidence quotes, possible impact, recommended action, and context-tied clarification questions grouped into 5 actionable categories.
+3. **Scope Change Management & Client Approval (`backend/app/scope_checker.py`, `ScopeChangeManagementPanel`, `ClientApprovalPanel`)**: Compares follow-up messages against approved baselines (`added`, `removed`, `modified`, `unchanged`, `unclear`), flags scope expansion, lists deliverable impact, potential risks, optional estimates, and clarification questions—always marking changes `Pending approval` until explicit client sign-off (supported both per-requirement and at the full-brief baseline level).
+
+### Folder Structure
+```text
+hackwithpune/
+├── backend/
+│   ├── app/          # FastAPI routes, schemas, normalizer, rules, Gemini adapter, verifier, intelligence, scope checker
+│   ├── tests/        # pytest suite + requests_30 / unseen_10 / corrections_set / followup_20 datasets
+│   └── .env.example  # Placeholder config (GEMINI_API_KEY optional)
+├── frontend/
+│   └── src/          # React 19 + TypeScript + Vite SPA, ProjectDashboard & WorkspacePanels
+├── scripts/          # benchmark.py & pw_smoke.mjs (Playwright + Axe E2E)
+└── docs/             # Architecture, test metrics, disclosures & usability script
+```
+
+### API Endpoints
+- `GET /health` — Server status, `llm_configured`, active limits (`15000` / `10000`).
+- `POST /api/analyze` — Extracts & verifies requirements, traceability matrix, risk report, questions, draft brief, checklist, spam signals, and 7-factor readiness score.
+- `POST /api/recompute` — Recomputes brief, traceability, risk report, questions, and quality score instantaneously after manual review edits.
+- `POST /api/v1/scope-check` (alias `/api/scope-check`) — Compares follow-up client messages against confirmed/approved brief baselines with Change Impact Report & clarification questions.
+
 ---
 
 ## Local Setup
@@ -125,3 +149,7 @@ See [`docs/TEST_RESULTS.md`](docs/TEST_RESULTS.md) for the latest per-field prec
 - **Participant:** Bapanapalli Lakshmi Narasimha Joshitha
 - **Institution:** Vignans foundation for science,technology and research
 - **Role:** Product, research, frontend, backend, testing, documentation, and deployment
+
+### Known Limitations & Future Improvements
+- **Known Limitations:** Rule patterns and vague lexicons target English (plus common Hinglish/Telugu cues); other languages emit a low-confidence notice. Browser `localStorage` isolates projects per device without multi-user cloud auth.
+- **Future Improvements:** Optional cloud PostgreSQL sync with shareable client review magic links, DOCX export alongside Markdown/PDF, and multi-language lexicon packs.

@@ -1,7 +1,7 @@
 # BriefReady Benchmark & Test Results
 
-- **Generated:** 2026-12-07 16:39 UTC
-- **Commit:** `5d88fab`
+- **Generated:** 2026-12-07 16:59 UTC
+- **Commit:** `38c8330`
 - **Mode:** Deterministic rule engine (`use_llm=False`, offline, no API key)
 
 ## Round 1 Plan Targets — Measured Status
@@ -11,7 +11,7 @@
 | 0 Confirmed or Unclear items without a verified quote | **0** untraceable across all datasets (64 requests) | PASS |
 | At least 90% of expected vague terms and missing decisions found | **118/120 (98.3%)** combined recall across all datasets | PASS |
 | A usable result for every input, including when AI is down | Covered by failure-injection tests (`timeout`, `429`, `bad_json`, `auth`, `no_key`) in `backend/tests/test_briefready.py` | PASS |
-| Under 10 seconds to a first review, rules under 1 second | Rules max **28.2 ms** (avg **2.1 ms**); Playwright first-review timing < 1,000 ms | PASS |
+| Under 10 seconds to a first review, rules under 1 second | Rules max **29.0 ms** (avg **2.9 ms**); Playwright first-review timing < 1,000 ms | PASS |
 | 3 to 5 testers finish a review without help | Usability script ready in [`docs/UX_TEST_SCRIPT.md`](UX_TEST_SCRIPT.md) — *to be completed with real human sessions* | To be completed |
 
 ## 30-Request Hand-Labelled Set (requests_30.json) (30 requests)
@@ -19,7 +19,7 @@
 - **Overall label accuracy:** 184/187 (98.4%)
 - **Vague / Missing recall:** 74/76 (97.4%)
 - **Untraceable Confirmed/Unclear items:** 0
-- **Rule timing:** avg 3.2 ms · max 28.2 ms
+- **Rule timing:** avg 3.7 ms · max 29.0 ms
 
 ### Confusion Table (Actual row vs Predicted column)
 
@@ -60,7 +60,7 @@
 - **Overall label accuracy:** 58/60 (96.7%)
 - **Vague / Missing recall:** 25/25 (100.0%)
 - **Untraceable Confirmed/Unclear items:** 0
-- **Rule timing:** avg 1.8 ms · max 5.4 ms
+- **Rule timing:** avg 2.9 ms · max 6.0 ms
 
 ### Confusion Table (Actual row vs Predicted column)
 
@@ -99,7 +99,7 @@
 - **Vague / Missing recall:** 2/2 (100.0%)
 - **Superseded recall:** 3/3 (100.0%)
 - **Untraceable Confirmed/Unclear items:** 0
-- **Rule timing:** avg 1.4 ms · max 1.6 ms
+- **Rule timing:** avg 2.3 ms · max 3.4 ms
 
 ### Confusion Table (Actual row vs Predicted column)
 
@@ -134,7 +134,7 @@
 - **Vague / Missing recall:** 17/17 (100.0%)
 - **Superseded recall:** 6/6 (100.0%)
 - **Untraceable Confirmed/Unclear items:** 0
-- **Rule timing:** avg 2.2 ms · max 4.2 ms
+- **Rule timing:** avg 2.8 ms · max 5.0 ms
 
 ### Confusion Table (Actual row vs Predicted column)
 

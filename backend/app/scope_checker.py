@@ -126,10 +126,10 @@ def _classify_extracted_item(
         classification: ScopeClassification = "unclear"
         rel_val = _find_related_feature_fragment(quote, existing) if existing else None
         if is_removed:
-            rel_hint = f" (currently in brief: \"{rel_val}\")" if rel_val else ""
+            rel_hint = f' (currently in brief: "{rel_val}")' if rel_val else ""
             change_cat: ChangeImpactCategory = "removed_requirement" if existing else "unclear_change"
             suggested = (
-                f"This asks to exclude or drop \"{quote}\"{rel_hint}. "
+                f'This asks to exclude or drop "{quote}"{rel_hint}. '
                 "Please confirm whether to remove it from the agreed scope."
             )
             exact_chg = f'Remove/exclude "{rel_val or quote}" -> "{quote}"'
@@ -137,10 +137,12 @@ def _classify_extracted_item(
             cost_opt = "Optional suggestion: review whether removing this item frees effort or triggers a change order."
             time_opt = "Optional suggestion: may reduce build hours slightly once confirmed."
             tasks = [f"Remove/skip {meta.label.lower()} ({quote})", "Update approved Brief baseline"]
+            pot_risks = [f"Dependent modules tied to {meta.label.lower()} may require adjustment.", "Baseline sign-off is invalid until removal is confirmed."]
+            rec_act = f'Confirm removal of "{quote}" in writing before removing tasks.'
         else:
             change_cat = "unclear_change"
             suggested = (
-                f"Your note mentions \"{quote}\" for {meta.label.lower()}. "
+                f'Your note mentions "{quote}" for {meta.label.lower()}. '
                 "Could you clarify the exact requirement before we decide whether to include or schedule it?"
             )
             exact_chg = f'Unclear addition/change: "{quote}"'
@@ -148,6 +150,8 @@ def _classify_extracted_item(
             cost_opt = "Optional suggestion: confirm exact specifics before estimating cost change."
             time_opt = "Optional suggestion: confirm exact specifics before estimating timeline change."
             tasks = [f"Clarify {meta.label.lower()} with client"]
+            pot_risks = [f"Ambiguous wording (\"{quote}\") could trigger unquoted work."]
+            rec_act = f'Send a clarification question on "{quote}" before approving any scope change.'
         return ScopeCheckItem(
             id=f"scp-{item.id}",
             field=item.field,
@@ -163,6 +167,9 @@ def _classify_extracted_item(
             exact_change=exact_chg,
             change_reason=change_reason,
             deliverable_impact=deliv_impact,
+            potential_risks=pot_risks,
+            recommended_action=rec_act,
+            approval_status="pending_approval",
             suggested_cost_impact=cost_opt,
             suggested_timeline_impact=time_opt,
             affected_tasks=tasks,
@@ -173,7 +180,7 @@ def _classify_extracted_item(
     if not existing:
         classification = "new_item"
         suggested = (
-            f"This is outside the agreed scope (\"{quote}\"). "
+            f'This is outside the agreed scope ("{quote}"). '
             "Options: add it, swap it, or move it to a later phase."
         )
         return ScopeCheckItem(
@@ -191,6 +198,12 @@ def _classify_extracted_item(
             exact_change=f'Added "{quote}" (not in baseline)',
             change_reason=change_reason,
             deliverable_impact=f"Adds new {meta.label.lower()} deliverable not included in original scope.",
+            potential_risks=[
+                "Potential scope expansion beyond the signed brief.",
+                "Unbudgeted design, development, and QA hours if absorbed without re-quoting.",
+            ],
+            recommended_action="Decide whether to quote as a paid add-on, swap an existing item, or move to Phase 2.",
+            approval_status="pending_approval",
             suggested_cost_impact="Optional suggestion: typically requires an add-on quote or swapping an existing feature.",
             suggested_timeline_impact="Optional suggestion: may extend delivery schedule depending on complexity.",
             affected_tasks=[f"Scope and design {quote}", "Update estimate & milestone plan"],
@@ -204,7 +217,7 @@ def _classify_extracted_item(
             classification = "in_scope"
             change_cat = "in_scope"
             suggested = (
-                f"This matches the agreed {meta.label.lower()} (\"{existing.value}\"). "
+                f'This matches the agreed {meta.label.lower()} ("{existing.value}"). '
                 "No scope change needed."
             )
             exact_chg = f'Confirmed existing: "{quote}"'
@@ -212,11 +225,13 @@ def _classify_extracted_item(
             cost_opt = "Optional suggestion: no cost impact (within approved scope)."
             time_opt = "Optional suggestion: no schedule impact."
             tasks = []
+            pot_risks = []
+            rec_act = "No action needed — aligns with agreed scope."
         else:
             classification = "new_item"
             change_cat = "new_requirement"
             suggested = (
-                f"This is outside the agreed scope (\"{quote}\"). "
+                f'This is outside the agreed scope ("{quote}"). '
                 "Options: add it, swap it, or move it to a later phase."
             )
             exact_chg = f'New addition beyond "{existing.value}": "{quote}"'
@@ -224,6 +239,11 @@ def _classify_extracted_item(
             cost_opt = "Optional suggestion: consider quoting as a paid add-on or Phase 2 item."
             time_opt = "Optional suggestion: likely adds design, build, and QA time."
             tasks = [f"Implement & test {quote}", "Revise deliverables checklist"]
+            pot_risks = [
+                "Expands feature surface beyond approved baseline.",
+                "May increase integration or regression testing effort.",
+            ]
+            rec_act = "Confirm with client whether to add via change order, swap scope, or defer to Phase 2."
         return ScopeCheckItem(
             id=f"scp-{item.id}",
             field=item.field,
@@ -239,6 +259,9 @@ def _classify_extracted_item(
             exact_change=exact_chg,
             change_reason=change_reason,
             deliverable_impact=deliv_impact,
+            potential_risks=pot_risks,
+            recommended_action=rec_act,
+            approval_status="pending_approval",
             suggested_cost_impact=cost_opt,
             suggested_timeline_impact=time_opt,
             affected_tasks=tasks,
@@ -251,7 +274,7 @@ def _classify_extracted_item(
         classification = "in_scope"
         change_cat = "in_scope"
         suggested = (
-            f"This matches the agreed {meta.label.lower()} (\"{existing.value}\"). "
+            f'This matches the agreed {meta.label.lower()} ("{existing.value}"). '
             "No scope change needed."
         )
         exact_chg = f'Matches baseline "{existing.value}"'
@@ -259,11 +282,13 @@ def _classify_extracted_item(
         cost_opt = "Optional suggestion: no cost change."
         time_opt = "Optional suggestion: no timeline change."
         tasks = []
+        pot_risks = []
+        rec_act = "No action needed — matches approved baseline."
     else:
         classification = "changes_existing"
         change_cat = "modified_requirement"
         suggested = (
-            f"This changes the agreed {meta.label.lower()} from \"{existing.value}\" to \"{quote}\". "
+            f'This changes the agreed {meta.label.lower()} from "{existing.value}" to "{quote}". '
             "Options: add/approve the updated scope, swap another item, or keep the original agreement."
         )
         exact_chg = f'"{existing.value}" -> "{quote}"'
@@ -279,6 +304,11 @@ def _classify_extracted_item(
             else "Optional suggestion: check downstream dependencies."
         )
         tasks = [f"Update {meta.label.lower()} specification", "Re-approve updated Brief version"]
+        pot_risks = [
+            f'Diverges from agreed baseline ({meta.label.lower()}: "{existing.value}").',
+            "Milestone commitments and effort estimate may no longer hold.",
+        ]
+        rec_act = f'Require written client approval on "{quote}" and issue updated brief version.'
 
     return ScopeCheckItem(
         id=f"scp-{item.id}",
@@ -295,6 +325,9 @@ def _classify_extracted_item(
         exact_change=exact_chg,
         change_reason=change_reason,
         deliverable_impact=deliv_impact,
+        potential_risks=pot_risks,
+        recommended_action=rec_act,
+        approval_status="pending_approval",
         suggested_cost_impact=cost_opt,
         suggested_timeline_impact=time_opt,
         affected_tasks=tasks,
@@ -357,6 +390,26 @@ def run_scope_check(payload: ScopeCheckRequest) -> ScopeCheckResponse:
             parts.append(f"{in_scope_cnt} in scope")
         impact_summary = f"Change summary ({payload.brief_version or 'baseline'}): {', '.join(parts)}."
 
+    scope_expansion = new_cnt > 0 or chg_cnt > 0
+    clar_qs: List[str] = []
+    for c in classified:
+        if c.change_category == "new_requirement":
+            clar_qs.append(
+                f'For {c.field_label} ("{c.quote}"), should we quote this as an add-on, swap an existing item, or move it to Phase 2?'
+            )
+        elif c.change_category == "modified_requirement":
+            clar_qs.append(
+                f'Please confirm changing {c.field_label} from "{c.previous_requirement}" to "{c.updated_requirement}", along with any timeline/budget adjustment.'
+            )
+        elif c.change_category == "removed_requirement":
+            clar_qs.append(
+                f'Please confirm whether "{c.quote}" should be permanently removed from the approved scope.'
+            )
+        elif c.change_category == "unclear_change":
+            clar_qs.append(
+                f'Could you clarify exact scope/details for "{c.quote}" ({c.field_label}) before approval?'
+            )
+
     return ScopeCheckResponse(
         normalized_message=norm_msg,
         brief_version=payload.brief_version,
@@ -366,6 +419,8 @@ def run_scope_check(payload: ScopeCheckRequest) -> ScopeCheckResponse:
         changes_existing_count=chg_cnt,
         removed_count=rem_cnt,
         unclear_count=unc_cnt,
+        scope_expansion_detected=scope_expansion,
+        clarification_questions=clar_qs,
         overall_impact_summary=impact_summary,
         suggested_reply=suggested_reply,
     )

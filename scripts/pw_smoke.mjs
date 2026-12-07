@@ -172,12 +172,17 @@ async function run() {
         await page.locator(".why-popover-body").first().waitFor();
       }
       if (tabName === "Traceability") {
+        await page.locator("[aria-label='Traceability dashboard summary']").waitFor();
         await page.locator("[aria-label='Requirement traceability matrix']").waitFor();
       }
       if (tabName === "Risk") {
         await page.getByRole("heading", { name: /Project Readiness & Risk Report/i }).waitFor();
       }
       if (tabName === "Approval") {
+        const reqTable = page.locator("[aria-label='Requirement approval review table']");
+        if (await reqTable.isVisible()) {
+          await reqTable.getByRole("button", { name: /^Approve$/i }).first().click();
+        }
         await page.getByLabel("Client / Reviewer name").fill("Priya Client");
         await page.getByRole("button", { name: /Approve brief \(Lock baseline\)/i }).click();
         await page.locator("[aria-label='Client approval history']").waitFor();
@@ -186,6 +191,7 @@ async function run() {
         await page.getByLabel("Later client message for scope check").fill("Also add a blog");
         await page.getByRole("button", { name: /Check scope impact/i }).click();
         await page.locator("[aria-label='Scope change impact analysis']").waitFor();
+        await page.getByText(/Scope expansion detected/i).waitFor();
       }
       if (tabName === "Questions") {
         await page.getByRole("button", { name: /Grouped by category/i }).click();

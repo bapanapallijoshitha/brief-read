@@ -6,6 +6,7 @@ import type {
   BriefField,
   ItemStatus,
   QualityCategoryScore,
+  RequirementApprovalStatus,
   RiskReport,
   ScopeChangeHistoryEntry,
   ScopeCheckResponse,
@@ -22,76 +23,139 @@ export function TraceabilityPanel({
   onJumpToHighlight: (itemId: string) => void;
 }) {
   const [filter, setFilter] = useState<"all" | ItemStatus>("all");
+  const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const visible = entries.filter((e) => (filter === "all" ? true : e.classification === filter));
+
+  const totalCount = entries.length;
+  const confirmedCount = entries.filter((e) => e.classification === "confirmed").length;
+  const unclearCount = entries.filter((e) => e.classification === "unclear").length;
+  const missingCount = entries.filter((e) => e.classification === "missing").length;
+  const withoutEvidenceCount = entries.filter((e) => !e.supporting_evidence).length;
+  const linkedDeliverableCount = entries.filter((e) => Boolean(e.related_deliverable)).length;
+  const duplicateCount = entries.filter((e) => Boolean(e.is_duplicate)).length;
 
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
         <div>
-          <h3 style={{ margin: 0, fontSize: "var(--fs-16)" }}>Requirement Traceability Matrix</h3>
+          <h3 style={{ margin: 0, fontSize: "var(--fs-16)" }}>Requirement Traceability Dashboard</h3>
           <p style={{ margin: "2px 0 0", fontSize: "var(--fs-12)", color: "var(--text-secondary)" }}>
-            Every requirement traces directly back to its verified client sentence—click any quote to jump to the original text.
+            Every requirement has a unique ID and traces to its deliverable, acceptance criteria, and original client statement.
           </p>
         </div>
         <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
           {(["all", "confirmed", "unclear", "missing"] as const).map((k) => (
             <Chip key={k} active={filter === k} onClick={() => setFilter(k)}>
-              {k === "all" ? `All (${entries.length})` : `${k} (${entries.filter((e) => e.classification === k).length})`}
+              {k === "all" ? `All (${totalCount})` : `${k} (${entries.filter((e) => e.classification === k).length})`}
             </Chip>
           ))}
         </div>
       </div>
 
+      {/* 6 Traceability Summary Metrics */}
+      <div
+        aria-label="Traceability dashboard summary"
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
+          gap: "8px",
+          marginBottom: "12px",
+        }}
+      >
+        {[
+          { label: "Total requirements", value: totalCount },
+          { label: "Confirmed requirements", value: confirmedCount },
+          { label: "Unclear requirements", value: unclearCount },
+          { label: "Missing requirements", value: missingCount },
+          { label: "Without evidence", value: withoutEvidenceCount },
+          { label: "Linked to deliverables", value: linkedDeliverableCount },
+        ].map((stat) => (
+          <div
+            key={stat.label}
+            style={{
+              padding: "8px 10px",
+              borderRadius: "var(--r-sm)",
+              border: "1px solid var(--border-subtle)",
+              background: "var(--surface-page)",
+            }}
+          >
+            <div style={{ fontSize: "var(--fs-12)", color: "var(--text-muted)" }}>{stat.label}</div>
+            <strong style={{ fontSize: "var(--fs-18)" }}>{stat.value}</strong>
+          </div>
+        ))}
+      </div>
+      {duplicateCount > 0 && (
+        <p style={{ margin: "0 0 8px", fontSize: "var(--fs-12)", color: "var(--needs-check-text)" }}>
+          {duplicateCount} overlapping or duplicate requirement mention{duplicateCount === 1 ? "" : "s"} flagged for consolidation.
+        </p>
+      )}
+
       <div className="diff-table-wrap">
         <table className="diff-table" aria-label="Requirement traceability matrix">
           <thead>
             <tr>
-              <th scope="col">Requirement</th>
+              <th scope="col">ID &amp; Requirement</th>
               <th scope="col">Status</th>
-              <th scope="col">Original Sentence &amp; Evidence</th>
-              <th scope="col">Verification &amp; Review</th>
+              <th scope="col">Original Statement &amp; Evidence</th>
+              <th scope="col">Deliverable &amp; Criteria</th>
               <th scope="col">Final Brief Decision</th>
             </tr>
           </thead>
           <tbody>
-            {visible.map((row) => (
-              <tr key={row.id}>
-                <td>
-                  <strong>{row.field_label}</strong>
-                  <div style={{ fontSize: "var(--fs-12)", color: "var(--text-secondary)" }}>
-                    {row.extracted_requirement}
-                  </div>
-                </td>
-                <td>
-                  <StatusBadge status={row.classification} />
-                </td>
-                <td>
-                  <div style={{ fontSize: "var(--fs-12)" }}>{row.original_sentence}</div>
-                  {row.supporting_evidence && (
+            {visible.map((row) => {
+              const isExpanded = selectedRowId === row.id;
+              return (
+                <tr key={row.id}>
+                  <td>
+                    <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", alignItems: "center", marginBottom: "2px" }}>
+                      <Badge tone="brand">{row.req_code || row.id}</Badge>
+                      {row.priority_level && <Badge>{row.priority_level}</Badge>}
+                      {row.is_duplicate && (
+                        <Badge tone="changed">Duplicate of {row.duplicate_of || "earlier"}</Badge>
+                      )}
+                    </div>
+                    <strong>{row.field_label}</strong>
+                    <div style={{ fontSize: "var(--fs-12)", color: "var(--text-secondary)" }}>
+                      {row.extracted_requirement}
+                    </div>
+                  </td>
+                  <td>
+                    <StatusBadge status={row.classification} />
+                    <div style={{ marginTop: "4px", fontSize: "var(--fs-12)", color: "var(--text-muted)" }}>
+                      {row.verification_status.replace(/_/g, " ")}
+                    </div>
+                  </td>
+                  <td>
                     <button
                       type="button"
                       className="review-quote-btn"
-                      style={{ marginTop: "4px", fontSize: "var(--fs-12)" }}
-                      onClick={() => onJumpToHighlight(row.item_id)}
+                      style={{ fontSize: "var(--fs-12)", textAlign: "left" }}
+                      onClick={() => {
+                        setSelectedRowId(isExpanded ? null : row.id);
+                        if (row.supporting_evidence) onJumpToHighlight(row.item_id);
+                      }}
                     >
-                      Navigate to “{row.supporting_evidence}”
+                      {row.supporting_evidence ? `“${row.supporting_evidence}”` : "View original statement"}
                     </button>
-                  )}
-                </td>
-                <td style={{ fontSize: "var(--fs-12)" }}>
-                  <div>
-                    <Badge>{row.verification_status.replace(/_/g, " ")}</Badge>
-                  </div>
-                  <div style={{ marginTop: "3px", color: "var(--text-muted)" }}>
-                    Review: {row.user_review_status.replace(/_/g, " ")}
-                  </div>
-                </td>
-                <td style={{ fontSize: "var(--fs-12)" }}>
-                  <div><strong>{row.final_decision}</strong></div>
-                  <div style={{ color: "var(--text-muted)" }}>{row.rationale}</div>
-                </td>
-              </tr>
-            ))}
+                    {(isExpanded || Boolean(row.original_sentence)) && (
+                      <div style={{ marginTop: "4px", fontSize: "var(--fs-12)", color: "var(--text-secondary)" }}>
+                        {row.original_sentence}
+                      </div>
+                    )}
+                  </td>
+                  <td style={{ fontSize: "var(--fs-12)" }}>
+                    <div><strong>{row.related_deliverable || "Project deliverable"}</strong></div>
+                    <div style={{ marginTop: "3px", color: "var(--text-muted)" }}>
+                      Acceptance: {row.acceptance_criteria || "To be confirmed"}
+                    </div>
+                  </td>
+                  <td style={{ fontSize: "var(--fs-12)" }}>
+                    <div><strong>{row.final_decision}</strong></div>
+                    <div style={{ color: "var(--text-muted)" }}>{row.rationale}</div>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -231,15 +295,30 @@ export function RiskAssessmentPanel({
             </div>
 
             <h4 style={{ margin: "6px 0 4px", fontSize: "var(--fs-14)" }}>{rk.title}</h4>
+            {rk.description && (
+              <p style={{ margin: "0 0 6px", fontSize: "var(--fs-12)", color: "var(--text-secondary)" }}>
+                {rk.description}
+              </p>
+            )}
             <dl className="risk-dl">
-              <dt>1. Missing / Unclear:</dt>
+              <dt>Evidence:</dt>
+              <dd>{rk.evidence || (rk.quote ? `“${rk.quote}”` : "Not stated in client request")}</dd>
+              <dt>Missing / Unclear:</dt>
               <dd>{rk.what_is_missing_or_unclear}</dd>
-              <dt>2. Why it matters:</dt>
+              <dt>Why it matters:</dt>
               <dd>{rk.why_important}</dd>
-              <dt>3. If unresolved:</dt>
+              <dt>Possible impact:</dt>
               <dd>{rk.potential_consequence}</dd>
-              <dt>4. Recommended action:</dt>
+              <dt>Recommended action:</dt>
               <dd><strong>{rk.recommended_action}</strong></dd>
+              {rk.suggested_question && (
+                <>
+                  <dt>Suggested question:</dt>
+                  <dd>
+                    <span>{rk.suggested_question}</span>
+                  </dd>
+                </>
+              )}
             </dl>
           </article>
         ))}
@@ -248,18 +327,31 @@ export function RiskAssessmentPanel({
   );
 }
 
+const REQ_STATUS_META: Record<RequirementApprovalStatus, { label: string; pillClass: string }> = {
+  pending: { label: "Pending", pillClass: "severity-warning" },
+  approved: { label: "Approved", pillClass: "severity-info" },
+  rejected: { label: "Rejected", pillClass: "severity-serious" },
+  needs_clarification: { label: "Needs Clarification", pillClass: "severity-warning" },
+};
+
 export function ClientApprovalPanel({
   approvalStatus,
   approvalHistory,
+  traceabilityEntries = [],
+  requirementApprovals = {},
   currentBrief,
   readinessScore,
   onRecordDecision,
+  onUpdateRequirementApproval,
 }: {
   approvalStatus: ApprovalStatus;
   approvalHistory: ApprovalRecord[];
+  traceabilityEntries?: TraceabilityEntry[];
+  requirementApprovals?: Record<string, RequirementApprovalStatus>;
   currentBrief: BriefField[];
   readinessScore: number;
   onRecordDecision: (status: ApprovalStatus, reviewerName: string, note: string) => void;
+  onUpdateRequirementApproval?: (reqId: string, status: RequirementApprovalStatus) => void;
 }) {
   const [reviewerName, setReviewerName] = useState("");
   const [decisionNote, setDecisionNote] = useState("");
@@ -268,6 +360,7 @@ export function ClientApprovalPanel({
   const inspected = approvalHistory.find((a) => a.id === inspectingId) || null;
   const approvedRecords = approvalHistory.filter((a) => a.status === "approved");
   const latestApproved = approvedRecords[approvedRecords.length - 1] || null;
+  const activeReqs = traceabilityEntries.filter((e) => e.classification !== "missing");
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
@@ -296,6 +389,83 @@ export function ClientApprovalPanel({
             : "No client approval has been recorded yet. Record an actual approval action before locking the baseline for scope-change checks."}
         </p>
       </div>
+
+      {/* Per-Requirement Client Approval Workflow (Separate from AI extraction) */}
+      {onUpdateRequirementApproval && (
+        <div className="brief-section-block">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "8px" }}>
+            <div>
+              <h4 style={{ margin: 0, fontSize: "var(--fs-14)" }}>
+                Requirement-by-Requirement Client Review ({activeReqs.length})
+              </h4>
+              <p style={{ margin: "2px 0 0", fontSize: "var(--fs-12)", color: "var(--text-muted)" }}>
+                Explicit human sign-off decisions kept strictly separate from automated extraction suggestions.
+              </p>
+            </div>
+          </div>
+          {activeReqs.length === 0 ? (
+            <p style={{ margin: 0, fontSize: "var(--fs-12)", color: "var(--text-muted)" }}>
+              Analyze a client request first to review individual requirements.
+            </p>
+          ) : (
+            <div className="diff-table-wrap">
+              <table className="diff-table" aria-label="Requirement approval review table">
+                <thead>
+                  <tr>
+                    <th scope="col">ID &amp; Requirement</th>
+                    <th scope="col">Client Evidence</th>
+                    <th scope="col">Human Approval Status</th>
+                    <th scope="col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activeReqs.map((req) => {
+                    const st: RequirementApprovalStatus = requirementApprovals[req.id] || "pending";
+                    const meta = REQ_STATUS_META[st];
+                    return (
+                      <tr key={req.id}>
+                        <td>
+                          <strong>{req.req_code || req.id}</strong> · {req.field_label}
+                          <div style={{ fontSize: "var(--fs-12)", color: "var(--text-secondary)" }}>
+                            {req.extracted_requirement}
+                          </div>
+                        </td>
+                        <td style={{ fontSize: "var(--fs-12)" }}>
+                          {req.supporting_evidence ? `“${req.supporting_evidence}”` : "To be confirmed"}
+                        </td>
+                        <td>
+                          <span className={`severity-pill ${meta.pillClass}`}>{meta.label}</span>
+                        </td>
+                        <td>
+                          <div style={{ display: "flex", gap: "4px", flexWrap: "wrap" }}>
+                            {(
+                              [
+                                ["approved", "Approve"],
+                                ["needs_clarification", "Clarify"],
+                                ["rejected", "Reject"],
+                                ["pending", "Pending"],
+                              ] as const
+                            ).map(([nextSt, btnLabel]) => (
+                              <Button
+                                key={nextSt}
+                                variant={st === nextSt ? "primary" : "ghost"}
+                                size="sm"
+                                onClick={() => onUpdateRequirementApproval(req.id, nextSt)}
+                              >
+                                {btnLabel}
+                              </Button>
+                            ))}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Record Approval Action Form */}
       <div className="brief-section-block">
@@ -503,6 +673,18 @@ export function ScopeChangeManagementPanel({
 
         {latestResult && (
           <div style={{ marginTop: "12px" }}>
+            {latestResult.scope_expansion_detected && (
+              <div className="notice-banner notice-warning" role="status" style={{ marginBottom: "10px" }}>
+                <strong>Scope expansion detected:</strong> Client added or expanded requirements beyond the agreed baseline. Approval is marked <em>Pending approval</em> until confirmed.
+              </div>
+            )}
+            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "8px" }}>
+              <Badge tone="brand">Added: {latestResult.new_item_count}</Badge>
+              <Badge tone="changed">Modified: {latestResult.changes_existing_count}</Badge>
+              <Badge tone="changed">Removed: {latestResult.removed_count ?? 0}</Badge>
+              <Badge>Unchanged / In scope: {latestResult.in_scope_count}</Badge>
+              <Badge>Unclear: {latestResult.unclear_count}</Badge>
+            </div>
             {latestResult.overall_impact_summary && (
               <p style={{ margin: "0 0 8px", fontSize: "var(--fs-14)", fontWeight: 700 }}>
                 {latestResult.overall_impact_summary}
@@ -515,10 +697,10 @@ export function ScopeChangeManagementPanel({
                 <table className="diff-table" aria-label="Scope change impact analysis">
                   <thead>
                     <tr>
-                      <th scope="col">Classification</th>
-                      <th scope="col">Change (Previous → Updated)</th>
-                      <th scope="col">Deliverable &amp; Task Impact</th>
-                      <th scope="col">Optional Cost / Timeline Suggestions</th>
+                      <th scope="col">Type &amp; Approval Status</th>
+                      <th scope="col">Previous → Updated Requirement</th>
+                      <th scope="col">Deliverable Impact &amp; Potential Risks</th>
+                      <th scope="col">Recommended Action &amp; Estimates</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -528,6 +710,11 @@ export function ScopeChangeManagementPanel({
                           <Badge tone="brand">{(sc.change_category || sc.classification).replace(/_/g, " ")}</Badge>
                           <div style={{ marginTop: "4px" }}>
                             <strong>{sc.field_label}</strong>
+                          </div>
+                          <div style={{ marginTop: "4px" }}>
+                            <span className="severity-pill severity-warning">
+                              {sc.classification === "in_scope" ? "Approved baseline" : "Pending approval"}
+                            </span>
                           </div>
                         </td>
                         <td>
@@ -541,6 +728,11 @@ export function ScopeChangeManagementPanel({
                         </td>
                         <td>
                           <div>{sc.deliverable_impact || sc.suggested_response}</div>
+                          {sc.potential_risks && sc.potential_risks.length > 0 && (
+                            <div style={{ marginTop: "3px", color: "var(--missing-text)" }}>
+                              Risks: {sc.potential_risks.join(" ")}
+                            </div>
+                          )}
                           {sc.affected_tasks && sc.affected_tasks.length > 0 && (
                             <div style={{ marginTop: "3px", color: "var(--text-secondary)" }}>
                               Tasks: {sc.affected_tasks.join(", ")}
@@ -548,7 +740,12 @@ export function ScopeChangeManagementPanel({
                           )}
                         </td>
                         <td>
-                          {sc.suggested_cost_impact && <div>{sc.suggested_cost_impact}</div>}
+                          {sc.recommended_action && (
+                            <div style={{ fontWeight: 600 }}>{sc.recommended_action}</div>
+                          )}
+                          {sc.suggested_cost_impact && (
+                            <div style={{ marginTop: "3px" }}>{sc.suggested_cost_impact}</div>
+                          )}
                           {sc.suggested_timeline_impact && (
                             <div style={{ marginTop: "2px", color: "var(--text-muted)" }}>
                               {sc.suggested_timeline_impact}
@@ -559,6 +756,24 @@ export function ScopeChangeManagementPanel({
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+            {latestResult.clarification_questions && latestResult.clarification_questions.length > 0 && (
+              <div style={{ marginTop: "10px", padding: "10px", border: "1px solid var(--border-subtle)", borderRadius: "var(--r-sm)" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                  <strong style={{ fontSize: "var(--fs-14)" }}>Clarification questions before approving changes</strong>
+                  <CopyButton
+                    size="sm"
+                    variant="secondary"
+                    label="Copy questions"
+                    getText={() => latestResult.clarification_questions!.map((q, idx) => `${idx + 1}. ${q}`).join("\n")}
+                  />
+                </div>
+                <ol style={{ margin: "6px 0 0", paddingLeft: "18px", fontSize: "var(--fs-12)" }}>
+                  {latestResult.clarification_questions.map((q, idx) => (
+                    <li key={idx}>{q}</li>
+                  ))}
+                </ol>
               </div>
             )}
           </div>
