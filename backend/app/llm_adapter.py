@@ -241,11 +241,13 @@ def _try_generate_content_fallback(
     client: Any,
     model_name: str,
     prompt: str,
+    trace_out: Optional[List[str]] = None,
 ) -> Optional[List[LLMExtractedItem]]:
     """Fallback to standard client.models.generate_content if Interactions API fails on schema/server error/timeout."""
     models_api = getattr(client, "models", None)
     if models_api is None or not hasattr(models_api, "generate_content"):
         return None
+    t0 = time.monotonic()
     try:
         from google.genai import types
 
@@ -259,12 +261,18 @@ def _try_generate_content_fallback(
         resp = models_api.generate_content(model=model_name, contents=prompt, config=cfg)
         raw_text = _extract_response_text(resp)
         if not raw_text.strip():
+            if trace_out is not None:
+                trace_out.append(f"gc:{model_name}:empty({int((time.monotonic()-t0)*1000)}ms)")
             return None
         envelope = LLMExtractionEnvelope.model_validate_json(_strip_json_fences(raw_text))
         logger.info("LLM generate_content fallback succeeded model=%s items=%d", model_name, len(envelope.items))
         return envelope.items
     except Exception as gc_exc:
         http_status, clean_msg = _extract_safe_error_details(gc_exc)
+        if trace_out is not None:
+            trace_out.append(
+                f"gc:{model_name}:{http_status or type(gc_exc).__name__}({int((time.monotonic()-t0)*1000)}ms):{clean_msg[:80]}"
+            )
         logger.warning(
             "LLM generate_content fallback failed model=%s http_status=%s err=%s msg=%s",
             model_name,
@@ -285,11 +293,13 @@ def _invoke_single_model(
     started = time.monotonic()
     last_code: FallbackCode = "other"
     last_reason = "other: AI call failed; using rule engine."
+    trace: List[str] = []
     gen_cfg: Dict[str, Any] = (
         {"thinking_level": "low"} if "gemini-3" in model_name.lower() else {"temperature": 0.0}
     )
 
     for attempt in range(2):
+        t0 = time.monotonic()
         try:
             kwargs: Dict[str, Any] = {
                 "model": model_name,
@@ -343,6 +353,9 @@ def _invoke_single_model(
             http_status, clean_msg = _extract_safe_error_details(exc)
             last_code = code
             last_reason = readable
+            trace.append(
+                f"ia#{attempt+1}:{model_name}:{http_status or type(exc).__name__}({int((time.monotonic()-t0)*1000)}ms):{clean_msg[:80]}"
+            )
             logger.warning(
                 "LLM attempt %d failed model=%s code=%s http_status=%s err=%s msg=%s",
                 attempt + 1,
@@ -358,11 +371,12 @@ def _invoke_single_model(
 
     # Once Interactions attempts exhaust (not on auth or rate_limited), try models.generate_content cleanly
     if last_code not in ("auth", "rate_limited"):
-        gc_items = _try_generate_content_fallback(client, model_name, prompt)
+        gc_items = _try_generate_content_fallback(client, model_name, prompt, trace_out=trace)
         if gc_items is not None:
             return gc_items, "other", ""
 
-    return None, last_code, last_reason
+    trace_str = f" [{' | '.join(trace)}]" if trace else ""
+    return None, last_code, f"{last_reason}{trace_str}"
 
 
 def extract_with_gemini(
