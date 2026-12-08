@@ -13,11 +13,12 @@ from .schemas import FallbackCode, LLMExtractedItem, LLMExtractionEnvelope, LLMS
 logger = logging.getLogger(__name__)
 
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_FALLBACK_MODEL = "gemini-3.6-flash"
 PROMPT_VERSION = "v3"
 REQUEST_TIMEOUT_SECONDS = 15.0
 _RETRY_BACKOFF_SECONDS = 0.35
 
-# Remember across the process if the configured endpoint/model rejects generation_config (e.g. temperature)
+# Remember across the process if the configured endpoint/model rejects generation_config
 _omit_generation_config = False
 
 # Bounded in-memory cache keyed by SHA-256 of (PROMPT_VERSION, model, normalized inputs)
@@ -27,6 +28,44 @@ _response_cache: Dict[str, Tuple[List[LLMExtractedItem], str]] = {}
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"(?:\+?\d[\d\s().-]{7,}\d)")
+_API_KEY_LEAK_RE = re.compile(r"(AIza[0-9A-Za-z_-]{10,}|([?&]key=)[^&\s]+)")
+
+# Flat inline JSON Schema (no $defs, $ref, or anyOf) compatible with Gemini Interactions structured output
+_EXTRACTION_RESPONSE_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "category": {
+                        "type": "string",
+                        "enum": ["deliverable", "feature", "constraint", "date", "responsibility", "budget", "context"],
+                    },
+                    "field": {
+                        "type": "string",
+                        "enum": [
+                            "project_type", "pages_or_scope", "features", "platform_or_stack",
+                            "hosting_or_deployment", "visual_style", "deadline", "budget",
+                            "content_owner", "revisions", "definition_of_done", "target_audience",
+                            "integrations", "about_client",
+                        ],
+                    },
+                    "status": {"type": "string", "enum": ["confirmed", "unclear"]},
+                    "quote": {"type": "string"},
+                    "reason_code": {
+                        "type": "string",
+                        "enum": ["explicit", "vague_term", "hedged", "negated", "missing_value", "reference_only"],
+                    },
+                    "cue_word": {"type": "string"},
+                },
+                "required": ["category", "field", "status", "quote", "reason_code"],
+            },
+        }
+    },
+    "required": ["items"],
+}
 
 
 def redact_pii_for_llm(text: str) -> str:
@@ -94,10 +133,75 @@ def _strip_json_fences(raw: str) -> str:
     return _FENCE_RE.sub("", raw.strip()).strip()
 
 
+def _sanitize_error_text(raw: Any) -> str:
+    txt = _API_KEY_LEAK_RE.sub("[REDACTED]", str(raw or "")).replace("\n", " ").strip()
+    return txt[:280]
+
+
+def _extract_safe_error_details(exc: Exception) -> Tuple[Optional[int], str]:
+    """Extract (http_status, sanitized_message) from google-genai or _gaos exceptions without leaking keys."""
+    raw_resp = getattr(exc, "raw_response", None)
+    http_status = (
+        getattr(exc, "status_code", None)
+        or getattr(exc, "code", None)
+        or getattr(raw_resp, "status_code", None)
+    )
+    if not isinstance(http_status, int):
+        http_status = None
+
+    data_obj = getattr(exc, "data", None)
+    err_obj = getattr(data_obj, "error", None)
+    raw_msg = (
+        getattr(err_obj, "message", None)
+        or getattr(exc, "message", None)
+        or getattr(exc, "body", None)
+        or str(exc)
+    )
+    return http_status, _sanitize_error_text(raw_msg)
+
+
+def _extract_response_text(interaction: Any) -> str:
+    """Read text across SDK output_text, May 2026 steps array, legacy outputs, or generate_content text."""
+    direct = getattr(interaction, "output_text", None)
+    if isinstance(direct, str) and direct.strip():
+        return direct
+
+    steps = getattr(interaction, "steps", None)
+    if isinstance(steps, list):
+        parts: List[str] = []
+        for step in reversed(steps):
+            step_type = getattr(step, "type", None) or (step.get("type") if isinstance(step, dict) else None)
+            if step_type == "user_input":
+                continue
+            content = getattr(step, "content", None) or (step.get("content") if isinstance(step, dict) else None)
+            if isinstance(content, list):
+                for item in content:
+                    t = getattr(item, "text", None) or (item.get("text") if isinstance(item, dict) else None)
+                    if isinstance(t, str) and t.strip():
+                        parts.append(t)
+            elif isinstance(content, str) and content.strip():
+                parts.append(content)
+            txt = getattr(step, "text", None) or (step.get("text") if isinstance(step, dict) else None)
+            if isinstance(txt, str) and txt.strip():
+                parts.append(txt)
+            if parts:
+                return "\n".join(parts)
+
+    outputs = getattr(interaction, "outputs", None)
+    if isinstance(outputs, list) and outputs:
+        last_out = outputs[-1]
+        t = getattr(last_out, "text", None) or (last_out.get("text") if isinstance(last_out, dict) else None)
+        if isinstance(t, str) and t.strip():
+            return t
+
+    fallback_txt = getattr(interaction, "text", None)
+    return fallback_txt if isinstance(fallback_txt, str) else ""
+
+
 def _is_generation_param_rejection(exc: Exception) -> bool:
     msg = str(exc).lower()
     return (
-        ("temperature" in msg or "generation_config" in msg or "generationconfig" in msg)
+        any(k in msg for k in ("temperature", "thinking_level", "generation_config", "generationconfig"))
         and any(k in msg for k in ("unsupported", "invalid", "unknown", "not supported", "400"))
     )
 
@@ -108,21 +212,66 @@ def _classify_error(exc: Exception) -> Tuple[FallbackCode, bool, str]:
         return "bad_json", False, "bad_json: Model returned invalid JSON/schema; using rule engine."
 
     name = type(exc).__name__.lower()
-    msg = str(exc).lower()
+    http_status, clean_msg = _extract_safe_error_details(exc)
+    msg = f"{clean_msg} {exc}".lower()
 
-    if "timeout" in name or "timed out" in msg or "timeout" in msg or "504" in msg:
+    if "timeout" in name or "timed out" in msg or "timeout" in msg or http_status == 504:
         return "timeout", True, "timeout: AI request timed out; using rule engine."
 
-    if "429" in msg or "rate limit" in msg or "rate_limit" in msg or "resource_exhausted" in msg or "quota" in msg:
+    if http_status == 429 or "429" in msg or "rate limit" in msg or "rate_limit" in msg or "resource_exhausted" in msg or "quota" in msg:
         return "rate_limited", True, "rate_limited: AI rate limit reached; using rule engine."
 
-    if any(k in msg for k in ("401", "403", "api key", "api_key", "unauthenticated", "unauthorized", "permission")):
+    if http_status in (401, 403) or any(k in msg for k in ("401", "403", "api key", "api_key", "unauthenticated", "unauthorized", "permission")):
         return "auth", False, "auth: AI authentication failed; using rule engine."
 
-    if any(k in msg for k in ("500", "502", "503", "unavailable", "internal", "connection")):
+    if http_status == 404 or "notfound" in name:
+        return "other", False, f"other: Model not found/unavailable ({type(exc).__name__}); using rule engine."
+
+    if (
+        (http_status is not None and 500 <= http_status < 600)
+        or "servererror" in name
+        or any(k in msg for k in ("500", "502", "503", "unavailable", "internal", "connection"))
+    ):
         return "other", True, f"other: Transient AI service error ({type(exc).__name__}); using rule engine."
 
     return "other", False, f"other: AI call failed ({type(exc).__name__}); using rule engine."
+
+
+def _try_generate_content_fallback(
+    client: Any,
+    model_name: str,
+    prompt: str,
+) -> Optional[List[LLMExtractedItem]]:
+    """Fallback to standard client.models.generate_content if Interactions API fails on schema/server error."""
+    models_api = getattr(client, "models", None)
+    if models_api is None or not hasattr(models_api, "generate_content"):
+        return None
+    try:
+        from google.genai import types
+
+        cfg = types.GenerateContentConfig(
+            system_instruction=_SYSTEM_INSTRUCTION,
+            response_mime_type="application/json",
+            response_schema=LLMStrictEnvelope,
+            http_options=types.HttpOptions(timeout=int(REQUEST_TIMEOUT_SECONDS * 1000)),
+        )
+        resp = models_api.generate_content(model=model_name, contents=prompt, config=cfg)
+        raw_text = _extract_response_text(resp)
+        if not raw_text.strip():
+            return None
+        envelope = LLMExtractionEnvelope.model_validate_json(_strip_json_fences(raw_text))
+        logger.info("LLM generate_content fallback succeeded model=%s items=%d", model_name, len(envelope.items))
+        return envelope.items
+    except Exception as gc_exc:
+        http_status, clean_msg = _extract_safe_error_details(gc_exc)
+        logger.warning(
+            "LLM generate_content fallback failed model=%s http_status=%s err=%s msg=%s",
+            model_name,
+            http_status,
+            type(gc_exc).__name__,
+            clean_msg,
+        )
+        return None
 
 
 def _invoke_single_model(
@@ -130,11 +279,14 @@ def _invoke_single_model(
     model_name: str,
     prompt: str,
 ) -> Tuple[Optional[List[LLMExtractedItem]], FallbackCode, str]:
-    """Attempt one model with 1 transient retry and generation_config fallback."""
+    """Attempt one model with 1 transient retry, generation_config/schema resilience, and safe logs."""
     global _omit_generation_config
     started = time.monotonic()
     last_code: FallbackCode = "other"
     last_reason = "other: AI call failed; using rule engine."
+    gen_cfg: Dict[str, Any] = (
+        {"thinking_level": "low"} if "gemini-3" in model_name.lower() else {"temperature": 0.0}
+    )
 
     for attempt in range(2):
         try:
@@ -145,26 +297,29 @@ def _invoke_single_model(
                 "response_format": {
                     "type": "text",
                     "mime_type": "application/json",
-                    "schema": LLMStrictEnvelope.model_json_schema(),
+                    "schema": _EXTRACTION_RESPONSE_SCHEMA,
                 },
                 "timeout": REQUEST_TIMEOUT_SECONDS,
                 "store": False,
             }
             if not _omit_generation_config:
-                kwargs["generation_config"] = {"temperature": 0.0}
+                kwargs["generation_config"] = gen_cfg
 
             try:
                 interaction = client.interactions.create(**kwargs)
             except Exception as exc:
-                if not _omit_generation_config and _is_generation_param_rejection(exc):
-                    logger.info("Model rejected generation_config; retrying without it.")
-                    _omit_generation_config = True
+                http_status, _ = _extract_safe_error_details(exc)
+                is_gen_reject = _is_generation_param_rejection(exc)
+                if not _omit_generation_config and (is_gen_reject or (http_status is not None and http_status >= 500)):
+                    logger.info("Retrying interactions.create without generation_config model=%s.", model_name)
+                    if is_gen_reject:
+                        _omit_generation_config = True
                     kwargs.pop("generation_config", None)
                     interaction = client.interactions.create(**kwargs)
                 else:
                     raise
 
-            raw_text = getattr(interaction, "output_text", None)
+            raw_text = _extract_response_text(interaction)
             if not raw_text or not str(raw_text).strip():
                 last_code = "bad_json"
                 last_reason = "bad_json: Empty model response; using rule engine."
@@ -184,15 +339,23 @@ def _invoke_single_model(
             return envelope.items, "other", ""
         except Exception as exc:
             code, transient, readable = _classify_error(exc)
+            http_status, clean_msg = _extract_safe_error_details(exc)
             last_code = code
             last_reason = readable
             logger.warning(
-                "LLM attempt %d failed model=%s code=%s err=%s",
+                "LLM attempt %d failed model=%s code=%s http_status=%s err=%s msg=%s",
                 attempt + 1,
                 model_name,
                 code,
+                http_status,
                 type(exc).__name__,
+                clean_msg,
             )
+            # If server/schema error occurred on Interactions API, try generate_content before giving up
+            if code == "other" and (http_status is None or http_status >= 500 or http_status == 400):
+                gc_items = _try_generate_content_fallback(client, model_name, prompt)
+                if gc_items is not None:
+                    return gc_items, "other", ""
             if not transient or attempt == 1:
                 break
             time.sleep(_RETRY_BACKOFF_SECONDS)
@@ -222,7 +385,8 @@ def extract_with_gemini(
 
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     model_name = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
-    fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", "").strip()
+    default_fb = DEFAULT_FALLBACK_MODEL if model_name == DEFAULT_GEMINI_MODEL else ""
+    fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", default_fb).strip()
 
     if not api_key:
         return (

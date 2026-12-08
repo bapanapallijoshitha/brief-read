@@ -22,7 +22,7 @@ Standard AI assistants silently fill in blanks or invent deliverables, budgets, 
 BriefReady converts one pasted request (plus up to 3 client replies) into an honest, editable intake workspace:
 
 1. **Zero-Hallucination Guarantee:** Every `Confirmed` or `Unclear` item must match a verbatim span in a single source message via `quote_verifier.py` (**0** untraceable items across 64 benchmark requests). Unverified model outputs are discarded automatically.
-2. **Offline-First + Optional Gemini Hybrid:** Deterministic rules run in **~1–27 ms** with no API key (`Basic mode`), while optional Google Gemini (`gemini-3.8-flash` + `gemini-2.5-flash` fallback, schema-restricted enums only) handles unusual wording when configured (`GEMINI_API_KEY`). Model prose never enters Briefs, Checklists, or Questions.
+2. **Offline-First + Optional Gemini Hybrid:** Deterministic rules run in **~1–27 ms** with no API key (`Basic mode`), while optional Google Gemini (`gemini-3.8-flash` + `gemini-3.6-flash` fallback, schema-restricted enums only) handles unusual wording when configured (`GEMINI_API_KEY`). Model prose never enters Briefs, Checklists, or Questions.
 3. **End-to-End Scope Protection:** Surfaces `Red flags` (`"unlimited revisions"`, `"like Uber"`), **Spam & scam inquiry detection**, self-corrections (`superseded_by`), contradictions (`needs_check`), action-driven 3-group Checklist, Draft Brief storing empty values (`""`) until confirmed, project-type ranked Questions, Reply Diff (`+score delta`), and `POST /api/v1/scope-check`.
 
 ---

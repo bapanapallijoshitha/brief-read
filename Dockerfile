@@ -23,7 +23,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TRUST_PROXY=true \
     LLM_ENABLED=true \
     GEMINI_MODEL=gemini-3.8-flash \
-    GEMINI_FALLBACK_MODEL=gemini-2.5-flash
+    GEMINI_FALLBACK_MODEL=gemini-3.6-flash
 
 COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt

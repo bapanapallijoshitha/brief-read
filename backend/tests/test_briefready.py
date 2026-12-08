@@ -1962,4 +1962,80 @@ def test_single_service_spa_serving_and_api_404(tmp_path, monkeypatch):
     assert r_health.json()["status"] == "ok"
 
 
+def test_gemini_adapter_schema_fallback_3_6_flash_and_safe_diagnostics(monkeypatch):
+    import sys
+    import types
+    import json
+    import app.llm_adapter as la
+
+    # 1. Verify flat schema has zero $defs/$ref/anyOf that trigger Interactions 500s
+    schema_txt = json.dumps(la._EXTRACTION_RESPONSE_SCHEMA)
+    assert "$defs" not in schema_txt
+    assert "$ref" not in schema_txt
+    assert "anyOf" not in schema_txt
+    assert la.DEFAULT_GEMINI_MODEL == "gemini-3.8-flash"
+    assert la.DEFAULT_FALLBACK_MODEL == "gemini-3.6-flash"
+
+    # 2. Verify API key redaction in diagnostics + http_status extraction
+    class FakeInternalError(Exception):
+        def __init__(self):
+            self.status_code = 500
+            self.message = "Internal error using key=AIzaSySecretFakeKey12345"
+            super().__init__(self.message)
+
+    st, safe_msg = la._extract_safe_error_details(FakeInternalError())
+    assert st == 500
+    assert "AIzaSySecretFakeKey12345" not in safe_msg
+    assert "[REDACTED]" in safe_msg
+
+    # 3. Verify May 2026 `steps` response parsing works cleanly
+    steps_resp = types.SimpleNamespace(
+        output_text=None,
+        steps=[
+            types.SimpleNamespace(type="user_input", content=[types.SimpleNamespace(text="ignored")]),
+            types.SimpleNamespace(type="model_output", content=[types.SimpleNamespace(text='{"items":[]}')]),
+        ],
+    )
+    assert la._extract_response_text(steps_resp) == '{"items":[]}'
+
+    # 4. Verify 3.8-flash 500 -> generate_content recovery OR automatic gemini-3.6-flash fallback
+    monkeypatch.setattr(la, "_RETRY_BACKOFF_SECONDS", 0.0)
+    monkeypatch.setenv("LLM_ENABLED", "true")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.8-flash")
+    monkeypatch.delenv("GEMINI_FALLBACK_MODEL", raising=False)
+    la._response_cache.clear()
+    la._omit_generation_config = False
+
+    seen_models = []
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            seen_models.append(kwargs["model"])
+            if kwargs["model"] == "gemini-3.8-flash":
+                raise FakeInternalError()
+            return types.SimpleNamespace(
+                output_text='{"items":[{"category":"deliverable","field":"pages_or_scope","status":"confirmed","quote":"5 pages","reason_code":"explicit"}]}'
+            )
+
+    class FakeClient:
+        def __init__(self, api_key=None):
+            self.interactions = FakeInteractions()
+
+    fake_genai = types.ModuleType("google.genai")
+    fake_genai.Client = FakeClient
+    fake_google = types.ModuleType("google")
+    fake_google.genai = fake_genai
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
+
+    items, ok, used_model, reason, code = la.extract_with_gemini("Need 5 pages website")
+    assert ok and used_model == "gemini-3.6-flash"
+    assert len(items) == 1 and items[0].quote == "5 pages"
+    assert "gemini-3.8-flash" in seen_models and "gemini-3.6-flash" in seen_models
+    la._response_cache.clear()
+    la._omit_generation_config = False
+
+
+
 
