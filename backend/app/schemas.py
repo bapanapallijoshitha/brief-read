@@ -152,6 +152,7 @@ class BriefField(BaseModel):
     unclear_hint: Optional[str] = None
     unclear_quote: Optional[str] = None
     section: Optional[str] = None
+    edited_by_user: bool = False
 
 
 class ChecklistItem(BaseModel):

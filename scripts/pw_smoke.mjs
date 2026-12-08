@@ -118,10 +118,10 @@ async function run() {
     await page.getByRole("button", { name: "Save" }).first().click();
     await page.getByText("edited by you").first().waitFor();
 
-    // Check Checklist tab: Confirmed + To confirm + Watch out for
+    // Check Checklist tab: Confirmed (now 2 after in-place Budget confirmation recomputed outputs) + To confirm + Watch out for
     await page.getByRole("tab", { name: /^Checklist/ }).click();
     const chkText = await page.locator("[aria-labelledby='tab-checklist']").innerText();
-    assert.ok(chkText.includes("Confirmed (1)"), "Checklist must show Confirmed (1)");
+    assert.ok(chkText.includes("Confirmed (2)"), "Checklist must show Confirmed (2) after Brief edit recompute");
     await page.getByRole("heading", { name: "Watch out for (4)" }).waitFor();
     await page.locator("[aria-labelledby='tab-checklist'] input[type='checkbox']").first().click();
 

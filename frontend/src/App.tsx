@@ -1022,6 +1022,92 @@ export default function App() {
     setEditingReviewId(null);
   }
 
+  async function handleSaveBriefFieldEdit(bf: BriefField, nextVal: string) {
+    const cleaned = nextVal.trim();
+    setBriefEdited(true);
+    setEditableBrief((prev) =>
+      prev.map((row) =>
+        row.field === bf.field
+          ? {
+              ...row,
+              value: cleaned,
+              status: cleaned ? "confirmed" : "to_be_confirmed",
+              edited_by_user: true,
+            }
+          : row
+      )
+    );
+    setEditingBriefField(null);
+
+    if (!analysis) return;
+    let updatedAny = false;
+    const updatedItems = analysis.review_items.map((item) => {
+      if (item.field !== bf.field || item.superseded_by) return item;
+      if (!updatedAny) {
+        updatedAny = true;
+        const editedItem: ReviewItem = {
+          ...item,
+          status: cleaned ? "confirmed" : "missing",
+          display_status: cleaned ? "confirmed" : "missing",
+          quote: cleaned || null,
+          summary: cleaned ? `${item.field_label}: confirmed` : `Not stated: ${item.field_label}`,
+          detected_by: "user",
+          source: "user",
+          needs_user_check: false,
+          disagreement: false,
+          conflict_reason: null,
+          original_status: item.original_status ?? item.status,
+          original_summary: item.original_summary ?? item.summary,
+          original_quote: item.original_quote !== undefined ? item.original_quote : item.quote,
+          original_detected_by: item.original_detected_by ?? item.detected_by,
+        };
+        editedReviewMapRef.current.set(item.id, editedItem);
+        editedReviewMapRef.current.set(`${item.field}::${item.quote || ""}`, editedItem);
+        return editedItem;
+      }
+      return item;
+    });
+
+    if (!updatedAny && cleaned) {
+      updatedItems.push({
+        id: `user-${bf.field}-${Date.now()}`,
+        category: "deliverable",
+        field: bf.field,
+        field_label: bf.label,
+        status: "confirmed",
+        display_status: "confirmed",
+        summary: `${bf.label}: confirmed`,
+        quote: cleaned,
+        quote_span: null,
+        detected_by: "user",
+        source: "user",
+        note: "Added by you in Draft Brief",
+        negation_detected: false,
+        disagreement: false,
+        confidence: "high",
+        needs_user_check: false,
+        rule_id: null,
+        change_type: "unchanged",
+        previous_status: null,
+      });
+    }
+
+    try {
+      const recomputed = await recomputeApi({
+        request_text: analysis.normalized_request,
+        reply_text: analysis.normalized_reply,
+        replies: analysis.normalized_replies,
+        items: updatedItems,
+        analysis,
+        dismissed_conflict_ids: Array.from(dismissedConflictIds),
+        previous_analysis: previousAnalysis,
+      });
+      syncOutputsFromAnalysis(recomputed, true);
+    } catch {
+      // Keep local brief edit if recompute fails offline
+    }
+  }
+
   function handleJumpToHighlight(itemId: string) {
     setActiveItemId(itemId);
     setSourceExpanded(true);
@@ -3087,23 +3173,7 @@ export default function App() {
                                 isEditing={editingBriefField === bf.field}
                                 onStartEdit={() => setEditingBriefField(bf.field)}
                                 onCancelEdit={() => setEditingBriefField(null)}
-                                onSaveEdit={(nextVal) => {
-                                  setBriefEdited(true);
-                                  const cleaned = nextVal.trim();
-                                  setEditableBrief((prev) =>
-                                    prev.map((row) =>
-                                      row.field === bf.field
-                                        ? {
-                                            ...row,
-                                            value: cleaned,
-                                            status: cleaned ? "confirmed" : "to_be_confirmed",
-                                            edited_by_user: true,
-                                          }
-                                        : row
-                                    )
-                                  );
-                                  setEditingBriefField(null);
-                                }}
+                                onSaveEdit={(nextVal) => void handleSaveBriefFieldEdit(bf, nextVal)}
                               />
                             ))}
                           </div>
@@ -3122,23 +3192,7 @@ export default function App() {
                                   isEditing={editingBriefField === bf.field}
                                   onStartEdit={() => setEditingBriefField(bf.field)}
                                   onCancelEdit={() => setEditingBriefField(null)}
-                                  onSaveEdit={(nextVal) => {
-                                    setBriefEdited(true);
-                                    const cleaned = nextVal.trim();
-                                    setEditableBrief((prev) =>
-                                      prev.map((row) =>
-                                        row.field === bf.field
-                                          ? {
-                                              ...row,
-                                              value: cleaned,
-                                              status: cleaned ? "confirmed" : "to_be_confirmed",
-                                              edited_by_user: true,
-                                            }
-                                          : row
-                                      )
-                                    );
-                                    setEditingBriefField(null);
-                                  }}
+                                  onSaveEdit={(nextVal) => void handleSaveBriefFieldEdit(bf, nextVal)}
                                 />
                               ))}
                             </div>

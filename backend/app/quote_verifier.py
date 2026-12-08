@@ -82,11 +82,15 @@ def find_all_quote_spans(
             or not norm_quote[0].isalnum()
             or not text[orig_start - 1].isalnum()
         )
+        if left_ok and norm_quote[0].isdigit() and orig_start >= 2 and text[orig_start - 1] in (",", ".") and text[orig_start - 2].isdigit():
+            left_ok = False
         right_ok = (
             orig_end >= len(text)
             or not norm_quote[-1].isalnum()
             or not text[orig_end].isalnum()
         )
+        if right_ok and norm_quote[-1].isdigit() and orig_end + 1 < len(text) and text[orig_end] in (",", ".") and text[orig_end + 1].isdigit():
+            right_ok = False
         if left_ok and right_ok:
             spans.append(
                 QuoteSpan(

@@ -178,6 +178,7 @@ def build_brief(items: List[ReviewItem]) -> List[BriefField]:
                     status="confirmed",
                     quotes=quotes,
                     section=section,
+                    edited_by_user=any(m.detected_by == "user" or m.source == "user" for m in matched),
                 )
             )
         else:

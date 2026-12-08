@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_FALLBACK_MODEL = "gemini-3.6-flash"
 PROMPT_VERSION = "v3"
-REQUEST_TIMEOUT_SECONDS = 10.0
+REQUEST_TIMEOUT_SECONDS = 8.0
 _RETRY_BACKOFF_SECONDS = 0.35
 
 # Remember across the process if the configured endpoint/model rejects generation_config

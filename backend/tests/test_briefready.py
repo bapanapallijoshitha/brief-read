@@ -2037,5 +2037,15 @@ def test_gemini_adapter_schema_fallback_3_6_flash_and_safe_diagnostics(monkeypat
     la._omit_generation_config = False
 
 
+def test_quote_verifier_rejects_currency_substring_slice():
+    from app.quote_verifier import verify_quote
+
+    msg = "Build a dental clinic website. Budget is $3,500."
+    assert verify_quote("500", msg) is None
+    span = verify_quote("$3,500", msg)
+    assert span is not None and span.text == "$3,500"
+
+
+
 
 

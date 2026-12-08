@@ -31,7 +31,7 @@ Prepared for Round 2 (The Build) and Round 3 (The Finish) — Team **HackAgnt**.
 - **lucide-react** (`^0.468.0`) — open-source SVG icons paired with text labels
 
 ### External AI Service, Prompt Version & Fallback Behaviour
-- **Provider & Model:** Google Gemini API via `client.interactions.create` (`GEMINI_MODEL` default `gemini-3.8-flash`, optional `GEMINI_FALLBACK_MODEL`, `PROMPT_VERSION = "v3"`, `temperature = 0.0`, `store = False`, `timeout = 15.0s`).
+- **Provider & Model:** Google Gemini API via `client.interactions.create` (with automatic `client.models.generate_content` safety fallback on Interactions errors/timeouts). Primary/fallback configuration uses `GEMINI_MODEL=gemini-3.6-flash` and `GEMINI_FALLBACK_MODEL=gemini-3.8-flash` (shut-down `gemini-2.5-flash` replaced), `PROMPT_VERSION = "v3"`, `thinking_level = "low"` for Gemini 3.x models, `store = False`, `timeout = 8.0s`.
 - **Disable / Offline Switch:** `LLM_ENABLED=false` disables all model calls for deterministic offline runs and demos. When unconfigured on the server, the app shows a calm info banner (`"AI is not set up on this server. Basic mode is used."`) and disables the `"Do not send to AI"` checkbox.
 - **Retry & Parameter Resilience:**
   - Transient failures (`timeout`, `rate_limited` 429, 5xx) retry once after a short backoff (`0.35s`). Non-transient failures (`auth` 401/403, `bad_json` / schema errors) never retry.
@@ -58,7 +58,7 @@ Prepared for Round 2 (The Build) and Round 3 (The Finish) — Team **HackAgnt**.
 All tests live in `backend/tests/test_briefready.py`, `backend/tests/data/requests_30.json` (30 hand-labelled requests), `backend/tests/data/unseen_10.json` (10 unseen requests), `backend/tests/data/corrections_set.json` (4 self-correction requests), and `backend/tests/data/followup_20.json` (20 follow-up & Round 1 alignment cases). Full per-field precision, recall, confusion tables, and Round 1 plan targets are generated into [`docs/TEST_RESULTS.md`](TEST_RESULTS.md) by `scripts/benchmark.py`.
 
 Latest offline measured run (`pytest -c backend/pytest.ini backend/tests`, no API key):
-- **Total test cases:** **41 / 41 passed**
+- **Total test cases:** **44 / 44 passed**
 - **Untraceable Confirmed/Unclear items across all datasets (64 requests):** **0**
 - **Combined Vague / Missing recall across all 4 datasets:** **118 / 120 (98.3%)** (plan target: >= 90%)
 - **30-request set (`requests_30.json`):** **184 / 187 (98.4%)** label accuracy, **74 / 76 (97.4%)** vague/missing recall
@@ -96,7 +96,7 @@ Latest offline measured run (`pytest -c backend/pytest.ini backend/tests`, no AP
 ### Upgraded Platform Capabilities
 1. **Requirement Traceability System:** Enclosing sentence extraction, verified quote link, verification status, user review status, final decision rationale, and click-to-highlight jump (`backend/app/intelligence.py`, `TraceabilityPanel`).
 2. **Intelligent Risk & Priority Detection Engine:** Evaluates 6 delivery/cost/dependency/deadline/scope-creep dimensions into `Critical`, `High`, `Medium`, and `Low` risks with 4 structured explanations (`backend/app/intelligence.py`, `RiskAssessmentPanel`).
-3. **Smart Question Generator 2.0 & 5-Parameter Quality Rubric:** Groups questions across 5 decision categories with `potential_impact` and computes a weighted 100-point rubric (`25/25/20/15/15`) purely from evidence-backed requirements (`backend/app/intelligence.py`, `backend/app/output_builder.py`).
+3. **Smart Question Generator 2.0 & 7-Parameter Quality Rubric:** Groups questions across 5 decision categories with `potential_impact` and computes a weighted 100-point rubric (`20 + 15 + 15 + 15 + 15 + 10 + 10 = 100`) purely from evidence-backed requirements (`backend/app/intelligence.py`, `backend/app/output_builder.py`).
 4. **Client Approval, Version Comparison, Change Impact Analysis & Multi-Project Workspaces:** Real recorded client sign-off workflow (`v1, v2...`), `removed_requirement` + optional cost/timeline estimate impact analysis (`backend/app/scope_checker.py`), and strictly isolated project cards in `ProjectDashboard.tsx`.
 
 ### Open-Source Licenses & Attribution

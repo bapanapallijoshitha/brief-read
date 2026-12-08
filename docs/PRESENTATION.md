@@ -22,7 +22,7 @@ Standard AI assistants silently fill in blanks or invent deliverables, budgets, 
 BriefReady converts one pasted request (plus up to 3 client replies) into an honest, editable intake workspace:
 
 1. **Zero-Hallucination Guarantee:** Every `Confirmed` or `Unclear` item must match a verbatim span in a single source message via `quote_verifier.py` (**0** untraceable items across 64 benchmark requests). Unverified model outputs are discarded automatically.
-2. **Offline-First + Optional Gemini Hybrid:** Deterministic rules run in **~1–27 ms** with no API key (`Basic mode`), while optional Google Gemini (`gemini-3.8-flash` + `gemini-3.6-flash` fallback, schema-restricted enums only) handles unusual wording when configured (`GEMINI_API_KEY`). Model prose never enters Briefs, Checklists, or Questions.
+2. **Offline-First + Optional Gemini Hybrid:** Deterministic rules run in **~3–40 ms** with no API key (`Basic mode`), while optional Google Gemini (`gemini-3.6-flash` + `gemini-3.8-flash` fallback via `google-genai`, schema-restricted enums only) handles unusual wording when configured (`GEMINI_API_KEY`). Model prose never enters Briefs, Checklists, or Questions.
 3. **End-to-End Scope Protection:** Surfaces `Red flags` (`"unlimited revisions"`, `"like Uber"`), **Spam & scam inquiry detection**, self-corrections (`superseded_by`), contradictions (`needs_check`), action-driven 3-group Checklist, Draft Brief storing empty values (`""`) until confirmed, project-type ranked Questions, Reply Diff (`+score delta`), and `POST /api/v1/scope-check`.
 
 ---
@@ -44,8 +44,8 @@ BriefReady converts one pasted request (plus up to 3 client replies) into an hon
 
 ## 5. Technology & Architecture
 
-- **Frontend:** React 19 + TypeScript + Vite 6 + accessible custom UI system (`lucide-react` icons, light/dark/forced-colors contrast, `320–1600 px` responsive, `CLS: 0.0000`).
-- **Backend:** FastAPI + Pydantic v2 (`MAX_REQUEST_LENGTH=15,000`, `MAX_REPLY_LENGTH=10,000`, proxy-aware rate limiting, PII masking before LLM calls, deterministic rule engine & conflict detector).
+- **Frontend:** React 19 + TypeScript + Vite 6 + accessible custom UI system (`lucide-react` icons, light/dark/forced-colors contrast, `320–1600 px` responsive, `CLS: 0.0323`).
+- **Backend & Single-Service Deploy:** FastAPI + Pydantic v2 (`MAX_REQUEST_LENGTH=15,000`, `MAX_REPLY_LENGTH=10,000`, proxy-aware rate limiting, PII masking before LLM calls, deterministic rules, traceability, risk & scope engines) deployed with built React SPA inside one Docker container on Render Free Tier (`https://briefready-jmpz.onrender.com/`).
 - **CI & Verification:** GitHub Actions (`.github/workflows/ci.yml`) running `pytest`, `npm run build`, and headless Chromium Playwright + `@axe-core/playwright`.
 
 ---
@@ -54,11 +54,11 @@ BriefReady converts one pasted request (plus up to 3 client replies) into an hon
 
 | Metric | Result | Reference |
 | :--- | :--- | :--- |
-| Automated pytest suite (offline) | **40 / 40 passed** | [`backend/tests/test_briefready.py`](../backend/tests/test_briefready.py) |
+| Automated pytest suite (offline) | **44 / 44 passed** | [`backend/tests/test_briefready.py`](../backend/tests/test_briefready.py) |
 | Label accuracy (`requests_30` / `unseen_10`) | **98.4%** / **96.7%** | [`docs/TEST_RESULTS.md`](TEST_RESULTS.md) |
 | Self-corrections & follow-up alignment sets | **100.0%** (`corrections_set` & `followup_20`) | [`docs/TEST_RESULTS.md`](TEST_RESULTS.md) |
 | Combined vague/missing recall (64 requests) | **118 / 120 (98.3%)** (target: ≥ 90%) | [`docs/TEST_RESULTS.md`](TEST_RESULTS.md) |
 | Untraceable Confirmed/Unclear quotes | **0** | [`docs/TEST_RESULTS.md`](TEST_RESULTS.md) |
-| Browser first-result latency & CLS | **~182–210 ms** · **CLS 0.0000** | [`scripts/pw_smoke.mjs`](../scripts/pw_smoke.mjs) |
+| Single-service browser first-result latency & CLS | **~278 ms** · **CLS 0.0323** | [`scripts/pw_smoke.mjs`](../scripts/pw_smoke.mjs) |
 | Accessibility (Axe Light / Dark / Forced Colors) | **0 serious/critical issues** (`320–1366 px`) | [`scripts/pw_smoke.mjs`](../scripts/pw_smoke.mjs) |
 | Live moderated human usability sessions | *To be completed* (3–5 participant protocol ready) | [`docs/UX_TEST_SCRIPT.md`](UX_TEST_SCRIPT.md) |
