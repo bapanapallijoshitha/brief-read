@@ -6,11 +6,13 @@ import logging
 import os
 import re
 import time
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import ValidationError
 from .schemas import FallbackCode, LLMExtractedItem, LLMExtractionEnvelope, LLMStrictEnvelope
 
 logger = logging.getLogger(__name__)
+REQUEST_ID_CTX: ContextVar[str] = ContextVar("briefready_request_id", default="-")
 
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -213,9 +215,13 @@ def _strip_json_fences(raw: str) -> str:
     return _FENCE_RE.sub("", raw.strip()).strip()
 
 
-def _sanitize_error_text(raw: Any) -> str:
+def sanitize_error_text(raw: Any) -> str:
     txt = _API_KEY_LEAK_RE.sub("[REDACTED]", str(raw or "")).replace("\n", " ").strip()
     return txt[:280]
+
+
+def _sanitize_error_text(raw: Any) -> str:
+    return sanitize_error_text(raw)
 
 
 def _extract_safe_error_details(exc: Exception) -> Tuple[Optional[int], str, str]:
@@ -241,6 +247,9 @@ def _extract_safe_error_details(exc: Exception) -> Tuple[Optional[int], str, str
         or getattr(exc, "status", None)
     )
     code_str = str(api_error_code or "").strip().lower()
+
+    if isinstance(exc, (ValidationError, json.JSONDecodeError)):
+        return http_status, "bad_json", f"{type(exc).__name__}: model returned invalid structured JSON."
 
     raw_msg = (
         getattr(err_obj, "message", None)
@@ -554,8 +563,10 @@ def _try_generate_content_fallback(
             trace_out.append(f"gc:{model_name}:skipped_budget({timeout_seconds:.1f}s<10s)")
         return None, None
 
+    rid = REQUEST_ID_CTX.get()
     t0 = time.monotonic()
     effective_ms = max(10000, int(round(timeout_seconds * 1000)))
+    logger.info("Gemini generate_content fallback started request_id=%s model=%s timeout_ms=%d", rid, model_name, effective_ms)
     try:
         from google.genai import types
 
@@ -573,7 +584,7 @@ def _try_generate_content_fallback(
                 trace_out.append(f"gc:{model_name}:empty({int((time.monotonic()-t0)*1000)}ms)")
             return None, None
         envelope = LLMExtractionEnvelope.model_validate_json(_strip_json_fences(raw_text))
-        logger.info("LLM generate_content fallback succeeded model=%s items=%d", model_name, len(envelope.items))
+        logger.info("Gemini extraction succeeded request_id=%s model=%s api=generate_content items=%d", rid, model_name, len(envelope.items))
         return envelope.items, None
     except Exception as gc_exc:
         http_status, _, clean_msg = _extract_safe_error_details(gc_exc)
@@ -583,7 +594,8 @@ def _try_generate_content_fallback(
                 f"gc:{model_name}:{http_status or type(gc_exc).__name__}({int((time.monotonic()-t0)*1000)}ms):{clean_msg[:80]}"
             )
         logger.warning(
-            "LLM generate_content fallback failed model=%s code=%s http_status=%s err=%s msg=%s",
+            "Gemini generate_content fallback failed request_id=%s model=%s code=%s http_status=%s err=%s msg=%s",
+            rid,
             model_name,
             code,
             http_status,
@@ -602,9 +614,10 @@ def _invoke_single_model(
 ) -> Tuple[Optional[List[LLMExtractedItem]], FallbackCode, bool, str]:
     """Attempt one model with bounded exponential backoff, >=10s generate_content deadline, and safe logs."""
     global _omit_generation_config
+    rid = REQUEST_ID_CTX.get()
     blocked = _get_blocked_model_state(key_fp, model_name)
     if blocked:
-        logger.info("Skipping model=%s due to cached cooldown code=%s", model_name, blocked[0])
+        logger.info("Gemini skipped request_id=%s model=%s reason=cooldown_%s", rid, model_name, blocked[0])
         return None, blocked[0], blocked[0] == "quota_exhausted", blocked[1]
 
     started = time.monotonic()
@@ -625,6 +638,14 @@ def _invoke_single_model(
             break
         req_timeout = min(REQUEST_TIMEOUT_SECONDS, remaining)
         t0 = time.monotonic()
+        logger.info(
+            "Gemini attempt started request_id=%s model=%s api=interactions attempt=%d/%d timeout_s=%.1f",
+            rid,
+            model_name,
+            attempt + 1,
+            _TRANSIENT_MAX_ATTEMPTS,
+            req_timeout,
+        )
         try:
             kwargs: Dict[str, Any] = {
                 "model": model_name,
@@ -647,7 +668,7 @@ def _invoke_single_model(
                 http_status, _, _ = _extract_safe_error_details(exc)
                 is_gen_reject = _is_generation_param_rejection(exc)
                 if not _omit_generation_config and (is_gen_reject or (http_status is not None and http_status >= 500)):
-                    logger.info("Retrying interactions.create without generation_config model=%s.", model_name)
+                    logger.info("Retrying Gemini interactions.create without generation_config request_id=%s model=%s.", rid, model_name)
                     if is_gen_reject:
                         _omit_generation_config = True
                     kwargs.pop("generation_config", None)
@@ -659,6 +680,7 @@ def _invoke_single_model(
             if not raw_text or not str(raw_text).strip():
                 last_code = "bad_json"
                 last_reason = "bad_json: Empty model response; using rule engine."
+                logger.warning("Gemini failed request_id=%s model=%s code=bad_json reason=empty_response", rid, model_name)
                 return None, last_code, False, last_reason
 
             cleaned = _strip_json_fences(str(raw_text))
@@ -666,7 +688,8 @@ def _invoke_single_model(
 
             elapsed_ms = int((time.monotonic() - started) * 1000)
             logger.info(
-                "LLM extraction succeeded model=%s prompt=%s latency_ms=%d raw_items=%d",
+                "Gemini extraction succeeded request_id=%s model=%s api=interactions prompt=%s latency_ms=%d raw_items=%d",
+                rid,
                 model_name,
                 PROMPT_VERSION,
                 elapsed_ms,
@@ -684,9 +707,10 @@ def _invoke_single_model(
                 f"ia#{attempt+1}:{model_name}:{http_status or type(exc).__name__}({int((time.monotonic()-t0)*1000)}ms):{clean_msg[:80]}"
             )
             logger.warning(
-                "LLM attempt %d failed model=%s code=%s http_status=%s err=%s msg=%s",
-                attempt + 1,
+                "Gemini attempt failed request_id=%s model=%s attempt=%d code=%s http_status=%s err=%s msg=%s",
+                rid,
                 model_name,
+                attempt + 1,
                 code,
                 http_status,
                 type(exc).__name__,
@@ -798,10 +822,11 @@ def _invoke_groq_model(
     deadline_monotonic: float,
 ) -> Tuple[Optional[List[LLMExtractedItem]], FallbackCode, str]:
     """Call Groq Chat Completions with strict JSON Schema + json_object fallback and safe logs."""
+    rid = REQUEST_ID_CTX.get()
     provider_key = f"groq:{key_fp}"
     blocked = _get_blocked_model_state(provider_key, model_name)
     if blocked:
-        logger.info("Skipping Groq model=%s due to cached cooldown code=%s", model_name, blocked[0])
+        logger.info("Groq skipped request_id=%s model=%s reason=cooldown_%s", rid, model_name, blocked[0])
         return None, blocked[0], blocked[1]
 
     started = time.monotonic()
@@ -821,6 +846,15 @@ def _invoke_groq_model(
             break
         req_timeout = min(GROQ_TIMEOUT_SECONDS, remaining)
         t0 = time.monotonic()
+        logger.info(
+            "Groq attempt started request_id=%s model=%s attempt=%d/%d strict_schema=%s timeout_s=%.1f",
+            rid,
+            model_name,
+            attempt + 1,
+            _TRANSIENT_MAX_ATTEMPTS,
+            use_strict_schema,
+            req_timeout,
+        )
 
         def _send_once(strict_mode: bool, with_reasoning: bool) -> Any:
             payload: Dict[str, Any] = {
@@ -878,6 +912,7 @@ def _invoke_groq_model(
             if not raw_text or not str(raw_text).strip():
                 last_code = "bad_json"
                 last_reason = "bad_json: Empty Groq response; using fallback."
+                logger.warning("Groq failed request_id=%s model=%s code=bad_json reason=empty_response", rid, model_name)
                 return None, last_code, last_reason
 
             cleaned = _strip_json_fences(str(raw_text))
@@ -885,7 +920,8 @@ def _invoke_groq_model(
 
             elapsed_ms = int((time.monotonic() - started) * 1000)
             logger.info(
-                "Groq extraction succeeded model=%s prompt=%s latency_ms=%d raw_items=%d strict=%s",
+                "Groq extraction succeeded request_id=%s model=%s prompt=%s latency_ms=%d raw_items=%d strict=%s",
+                rid,
                 model_name,
                 PROMPT_VERSION,
                 elapsed_ms,
@@ -911,9 +947,10 @@ def _invoke_groq_model(
                 f"groq#{attempt+1}:{model_name}:{http_status or type(exc).__name__}({int((time.monotonic()-t0)*1000)}ms):{clean_msg[:80]}"
             )
             logger.warning(
-                "Groq attempt %d failed model=%s code=%s http_status=%s err=%s msg=%s",
-                attempt + 1,
+                "Groq attempt failed request_id=%s model=%s attempt=%d code=%s http_status=%s err=%s msg=%s",
+                rid,
                 model_name,
+                attempt + 1,
                 code,
                 http_status,
                 type(exc).__name__,
@@ -943,7 +980,9 @@ def extract_with_groq(
     Logs metrics only, never pasted text or API keys.
     Returns (items, succeeded, model_name, fallback_reason, fallback_code).
     """
+    rid = REQUEST_ID_CTX.get()
     if os.getenv("LLM_ENABLED", "true").lower() in ("0", "false", "no"):
+        logger.info("Groq skipped request_id=%s reason=disabled", rid)
         return (
             [],
             False,
@@ -956,6 +995,7 @@ def extract_with_groq(
     model_name = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip() or DEFAULT_GROQ_MODEL
 
     if not api_key:
+        logger.info("Groq skipped request_id=%s reason=no_key", rid)
         return (
             [],
             False,
@@ -970,13 +1010,13 @@ def extract_with_groq(
     ).hexdigest()
     if cache_key in _response_cache:
         cached_items, cached_model = _response_cache[cache_key]
-        logger.info("Groq cache hit model=%s prompt=%s items=%d", cached_model, PROMPT_VERSION, len(cached_items))
+        logger.info("Groq cache hit request_id=%s model=%s prompt=%s items=%d", rid, cached_model, PROMPT_VERSION, len(cached_items))
         return cached_items, True, cached_model, None, None
 
     try:
         import httpx
     except Exception as exc:
-        logger.warning("httpx client unavailable for Groq: %s", type(exc).__name__)
+        logger.warning("Groq skipped request_id=%s reason=httpx_unavailable err=%s", rid, type(exc).__name__)
         return (
             [],
             False,
@@ -1003,6 +1043,7 @@ def extract_with_groq(
         _response_cache[cache_key] = (items, model_name)
         return items, True, model_name, None, None
 
+    logger.warning("Groq failed request_id=%s model=%s code=%s", rid, model_name, code)
     return [], False, model_name, reason, code
 
 
@@ -1018,7 +1059,9 @@ def extract_with_gemini(
     Logs metrics only, never pasted text.
     Returns (items, succeeded, model_name, fallback_reason, fallback_code).
     """
+    rid = REQUEST_ID_CTX.get()
     if os.getenv("LLM_ENABLED", "true").lower() in ("0", "false", "no"):
+        logger.info("Gemini skipped request_id=%s reason=disabled", rid)
         return (
             [],
             False,
@@ -1033,6 +1076,7 @@ def extract_with_gemini(
     fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", default_fb).strip()
 
     if not api_key:
+        logger.info("Gemini skipped request_id=%s reason=no_key", rid)
         return (
             [],
             False,
@@ -1047,13 +1091,13 @@ def extract_with_gemini(
     ).hexdigest()
     if cache_key in _response_cache:
         cached_items, cached_model = _response_cache[cache_key]
-        logger.info("LLM cache hit model=%s prompt=%s items=%d", cached_model, PROMPT_VERSION, len(cached_items))
+        logger.info("Gemini cache hit request_id=%s model=%s prompt=%s items=%d", rid, cached_model, PROMPT_VERSION, len(cached_items))
         return cached_items, True, cached_model, None, None
 
     try:
         from google import genai
     except Exception as exc:
-        logger.warning("google-genai SDK unavailable: %s", type(exc).__name__)
+        logger.warning("Gemini skipped request_id=%s reason=sdk_unavailable err=%s", rid, type(exc).__name__)
         return (
             [],
             False,
@@ -1120,4 +1164,5 @@ def extract_with_gemini(
         _response_cache[cache_key] = (items, used_model)
         return items, True, used_model, None, None
 
+    logger.warning("Gemini failed request_id=%s model=%s code=%s", rid, used_model, code)
     return [], False, used_model, reason, code

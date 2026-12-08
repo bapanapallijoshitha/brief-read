@@ -1582,11 +1582,16 @@ export default function App() {
     analysis?.verification.llm_succeeded === true &&
     analysis?.verification.provider !== "basic";
   const resolvedAiProviderLabel = aiSucceeded
-    ? analysis?.verification.provider === "gemini" ||
-      (!analysis?.verification.provider &&
-        (analysis?.verification.model_name || "").toLowerCase().includes("gemini"))
-      ? "Gemini"
-      : "Groq"
+    ? analysis?.verification.provider === "groq"
+      ? "Groq"
+      : analysis?.verification.provider === "gemini"
+        ? "Gemini"
+        : (analysis?.verification.model_name || "").toLowerCase().includes("gemini")
+          ? "Gemini"
+          : (analysis?.verification.model_name || "").toLowerCase().includes("gpt-oss") ||
+              (analysis?.verification.model_name || "").toLowerCase().includes("groq")
+            ? "Groq"
+            : "AI"
     : null;
   const aiFailed =
     analysis?.verification.analysis_mode === "hybrid_fallback" ||

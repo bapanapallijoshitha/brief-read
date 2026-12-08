@@ -2439,6 +2439,152 @@ def test_groq_primary_gemini_secondary_and_basic_fallback(monkeypatch, caplog):
     reset_ai_state()
 
 
+def test_backend_info_logging_and_provider_telemetry(monkeypatch, caplog):
+    import logging
+    import sys
+    import types
+    import httpx
+    from app import llm_adapter as la
+
+    assert logging.getLogger("app").getEffectiveLevel() == logging.INFO
+
+    monkeypatch.setattr(la, "_RETRY_BACKOFF_SECONDS", 0.0)
+    monkeypatch.setenv("LLM_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_fakeLogSecretKey987654")
+    monkeypatch.setenv("GROQ_MODEL", "openai/gpt-oss-20b")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaFakeLogSecretKey987654")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.6-flash")
+
+    def reset_ai_state():
+        la._response_cache.clear()
+        la._model_cooldowns.clear()
+        la._model_access_cache.clear()
+        la._omit_generation_config = False
+        la._omit_groq_reasoning_effort.clear()
+        la._omit_groq_strict_schema.clear()
+
+    class FakeHttpResp:
+        def __init__(self, status_code, body):
+            self.status_code = status_code
+            self._body = body
+            self.headers = {}
+            self.text = str(body)
+
+        def json(self):
+            return self._body
+
+    def install_mocks(groq_handler, gemini_handler):
+        monkeypatch.setattr(httpx, "post", lambda url, headers=None, json=None, timeout=None: groq_handler(json))
+
+        class FakeInteractions:
+            def create(self, **kwargs):
+                return gemini_handler(kwargs)
+
+        class FakeClient:
+            def __init__(self, api_key=None):
+                self.interactions = FakeInteractions()
+
+        fake_genai = types.ModuleType("google.genai")
+        fake_genai.Client = FakeClient
+        fake_google = types.ModuleType("google")
+        fake_google.genai = fake_genai
+        monkeypatch.setitem(sys.modules, "google", fake_google)
+        monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
+
+    secret_client_marker = "SECRET_CLIENT_LOG_MARKER_999"
+
+    # 1. Groq primary success -> full INFO lifecycle with correlated request_id & zero leaks
+    reset_ai_state()
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        install_mocks(
+            lambda p: FakeHttpResp(200, {"choices": [{"message": {"content": '{"items":[]}'}}]}),
+            lambda kw: types.SimpleNamespace(output_text='{"items":[]}'),
+        )
+        r_groq = client.post(
+            "/api/analyze",
+            headers={"X-Request-ID": "req-groq-log-1"},
+            json={"request_text": f"{secret_client_marker} Build a 5 pages website.", "use_llm": True},
+        )
+        assert r_groq.status_code == 200
+
+    txt_groq = caplog.text
+    for expected in (
+        "analyze_received request_id=req-groq-log-1",
+        "Groq attempt started request_id=req-groq-log-1 model=openai/gpt-oss-20b",
+        "Groq extraction succeeded request_id=req-groq-log-1 model=openai/gpt-oss-20b",
+        "AI provider resolved request_id=req-groq-log-1 provider=groq model=openai/gpt-oss-20b",
+        "analyze_metrics request_id=req-groq-log-1",
+        "http_request request_id=req-groq-log-1 method=POST path=/api/analyze status=200",
+    ):
+        assert expected in txt_groq, f"Missing log line: {expected}"
+    assert secret_client_marker not in txt_groq
+    assert "gsk_fakeLogSecret" not in txt_groq
+    assert "AIzaFakeLogSecret" not in txt_groq
+
+    # 2. Groq 503 failure -> Gemini fallback success -> logs capture both + fallback routing
+    reset_ai_state()
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        install_mocks(
+            lambda p: FakeHttpResp(503, {"error": {"code": "service_unavailable", "message": "Overloaded Bearer gsk_fakeLogSecretKey987654"}}),
+            lambda kw: types.SimpleNamespace(output_text='{"items":[]}'),
+        )
+        r_gem = client.post(
+            "/api/analyze",
+            headers={"X-Request-ID": "req-gem-log-2"},
+            json={"request_text": f"{secret_client_marker} Need an ecommerce store.", "use_llm": True},
+        )
+        assert r_gem.status_code == 200 and r_gem.json()["verification"]["provider"] == "gemini"
+
+    txt_gem = caplog.text
+    for expected in (
+        "analyze_received request_id=req-gem-log-2",
+        "Groq attempt started request_id=req-gem-log-2",
+        "Groq attempt failed request_id=req-gem-log-2",
+        "http_status=503",
+        "Groq failed request_id=req-gem-log-2 code=service_unavailable; attempting Gemini fallback",
+        "Gemini attempt started request_id=req-gem-log-2 model=gemini-3.6-flash",
+        "Gemini extraction succeeded request_id=req-gem-log-2 model=gemini-3.6-flash",
+        "AI provider resolved request_id=req-gem-log-2 provider=gemini",
+        "analyze_metrics request_id=req-gem-log-2",
+    ):
+        assert expected in txt_gem, f"Missing log line: {expected}"
+    assert secret_client_marker not in txt_gem
+    assert "gsk_fakeLogSecret" not in txt_gem
+    assert "AIzaFakeLogSecret" not in txt_gem
+
+    # 3. Groq failure + Gemini failure -> Basic fallback selected safely logged
+    reset_ai_state()
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        install_mocks(
+            lambda p: FakeHttpResp(401, {"error": {"code": "invalid_api_key", "message": "Unauthorized"}}),
+            lambda kw: (_ for _ in ()).throw(RuntimeError("403 Permission denied key=AIzaFakeLogSecretKey987654")),
+        )
+        r_basic = client.post(
+            "/api/analyze",
+            headers={"X-Request-ID": "req-basic-log-3"},
+            json={"request_text": f"{secret_client_marker} Build a website.", "use_llm": True},
+        )
+        assert r_basic.status_code == 200 and r_basic.json()["verification"]["provider"] == "basic"
+
+    txt_basic = caplog.text
+    for expected in (
+        "analyze_received request_id=req-basic-log-3",
+        "Groq failed request_id=req-basic-log-3 model=openai/gpt-oss-20b code=auth",
+        "Gemini failed request_id=req-basic-log-3 model=gemini-3.6-flash code=auth",
+        "Basic fallback selected request_id=req-basic-log-3 provider=basic attempted_providers=groq,gemini fallback_code=auth",
+        "AI provider resolved request_id=req-basic-log-3 provider=basic",
+        "analyze_metrics request_id=req-basic-log-3",
+    ):
+        assert expected in txt_basic, f"Missing log line: {expected}"
+    assert secret_client_marker not in txt_basic
+    assert "gsk_fakeLogSecret" not in txt_basic
+    assert "AIzaFakeLogSecret" not in txt_basic
+    reset_ai_state()
+
+
 
 
 

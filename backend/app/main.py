@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import sys
 import time
 import uuid
 from collections import defaultdict, deque
@@ -14,6 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from .analyzer import analyze_request, recompute_from_edits
+from .llm_adapter import REQUEST_ID_CTX, sanitize_error_text
 from .scope_checker import run_scope_check
 from .schemas import (
     AnalyzeRequest,
@@ -29,6 +31,19 @@ from .schemas import (
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 load_dotenv()
 
+def _configure_app_logging() -> None:
+    """Ensure app.* INFO/WARNING/ERROR logs emit cleanly under Uvicorn without duplicating root handlers."""
+    pkg_name = __name__.rsplit(".", 1)[0] if "." in __name__ else __name__
+    app_logger = logging.getLogger(pkg_name)
+    app_logger.setLevel(logging.INFO)
+    if not app_logger.handlers and not logging.getLogger().handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(logging.Formatter("%(levelname)s:%(name)s:%(message)s"))
+        app_logger.addHandler(handler)
+
+
+_configure_app_logging()
 logger = logging.getLogger(__name__)
 
 app = FastAPI(
@@ -63,8 +78,12 @@ async def request_id_and_metrics_middleware(request: Request, call_next):
     incoming_id = request.headers.get("X-Request-ID", "").strip()
     request_id = incoming_id if _SAFE_REQUEST_ID_RE.match(incoming_id) else uuid.uuid4().hex[:12]
     request.state.request_id = request_id
+    ctx_token = REQUEST_ID_CTX.set(request_id)
     started = time.monotonic()
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    finally:
+        REQUEST_ID_CTX.reset(ctx_token)
     elapsed_ms = int((time.monotonic() - started) * 1000)
     response.headers["X-Request-ID"] = request_id
     logger.info(
@@ -229,24 +248,46 @@ def health(request: Request) -> Dict[str, object]:
 @app.post("/api/analyze", response_model=AnalyzeResponse)
 def analyze_endpoint(payload: AnalyzeRequest, request: Request) -> AnalyzeResponse:
     _check_rate_limit(request)
-    rid = getattr(request.state, "request_id", None)
+    rid = getattr(request.state, "request_id", None) or "-"
+    logger.info(
+        "analyze_received request_id=%s use_llm=%s request_chars=%d replies=%d",
+        rid,
+        payload.use_llm,
+        len(payload.request_text),
+        len(payload.replies) if payload.replies else (1 if payload.reply_text else 0),
+    )
     try:
         res = analyze_request(payload)
         res.request_id = rid
         logger.info(
-            "analyze_metrics request_id=%s items=%d conflicts=%d red_flags=%d mode=%s provider=%s latency_ms=%d fallback=%s",
+            "analyze_metrics request_id=%s items=%d conflicts=%d red_flags=%d mode=%s provider=%s model=%s latency_ms=%d fallback=%s",
             rid,
             len(res.review_items),
             len(res.conflicts),
             len(res.red_flags),
             res.verification.analysis_mode,
             res.verification.provider,
+            res.verification.model_name or "none",
             res.evidence.latency_ms,
             res.verification.fallback_code or "none",
         )
         return res
     except ValueError as exc:
+        logger.warning(
+            "analyze_validation_error request_id=%s err=%s msg=%s",
+            rid,
+            type(exc).__name__,
+            sanitize_error_text(exc),
+        )
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error(
+            "analyze_failed request_id=%s err=%s cause=%s",
+            rid,
+            type(exc).__name__,
+            sanitize_error_text(exc),
+        )
+        raise
 
 
 @app.get("/{full_path:path}", include_in_schema=False)

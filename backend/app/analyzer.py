@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import logging
 import time
 from typing import Dict, List, Optional, Tuple
 from .conflict_detector import detect_conflicts
 from .intelligence import build_risk_report, build_traceability
 from .lexicon import CORE_FIELDS_ORDER, FIELD_META
-from .llm_adapter import PROMPT_VERSION, extract_with_gemini, extract_with_groq
+from .llm_adapter import PROMPT_VERSION, REQUEST_ID_CTX, extract_with_gemini, extract_with_groq, sanitize_error_text
 from .normalizer import detect_language_notice, normalize_optional_text, normalize_text
 from .output_builder import (
     build_brief,
@@ -170,6 +171,9 @@ def _best_field_status(items: List[ReviewItem]) -> Dict[FieldName, ItemStatus]:
     return best
 
 
+logger = logging.getLogger(__name__)
+
+
 def _apply_display_statuses(items: List[ReviewItem], conflicts: List[ConflictItem]) -> None:
     """Set display_status ('needs_check' for active conflicts, 'superseded', 'resolved_by_reply', else status)."""
     for it in items:
@@ -305,6 +309,7 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
     if payload.use_llm:
         verification.llm_attempted = True
         attempted_providers: List[str] = []
+        rid = REQUEST_ID_CTX.get()
         try:
             def _call_provider(fn):
                 if norm_replies:
@@ -327,6 +332,12 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
                 fallback_reason = None
                 fallback_code = None
             else:
+                if "groq" in attempted_providers:
+                    logger.info(
+                        "Groq failed request_id=%s code=%s; attempting Gemini fallback",
+                        rid,
+                        groq_code,
+                    )
                 gem_items, gem_ok, gem_model, gem_reason, gem_code = _call_provider(extract_with_gemini)
                 if gem_code not in ("no_key", "disabled"):
                     attempted_providers.append("gemini")
@@ -433,7 +444,29 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
                 verification.analysis_mode = (
                     "rules_only" if fallback_code == "disabled" else "hybrid_fallback"
                 )
+                logger.info(
+                    "Basic fallback selected request_id=%s provider=basic attempted_providers=%s fallback_code=%s",
+                    rid,
+                    ",".join(attempted_providers) or "none",
+                    fallback_code or "none",
+                )
+            logger.info(
+                "AI provider resolved request_id=%s provider=%s model=%s mode=%s fallback_used=%s raw_items=%d verified_items=%d",
+                rid,
+                verification.provider,
+                verification.model_name or "none",
+                verification.analysis_mode,
+                verification.fallback_used,
+                verification.llm_raw_items,
+                verification.llm_verified_items,
+            )
         except Exception as exc:
+            logger.error(
+                "AI stage exception request_id=%s err=%s cause=%s",
+                rid,
+                type(exc).__name__,
+                sanitize_error_text(exc),
+            )
             verified_llm_items = []
             verification.llm_succeeded = False
             verification.provider = "basic"
@@ -449,6 +482,12 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
     try:
         merged_items = _merge_rule_and_llm_items(rule_items, verified_llm_items)
     except Exception as exc:
+        logger.error(
+            "AI merge exception request_id=%s err=%s cause=%s",
+            REQUEST_ID_CTX.get(),
+            type(exc).__name__,
+            sanitize_error_text(exc),
+        )
         merged_items = list(rule_items)
         verification.llm_succeeded = False
         verification.provider = "basic"
