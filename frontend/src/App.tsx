@@ -67,6 +67,7 @@ import type {
   BriefField,
   BriefVersionEntry,
   ChecklistItem,
+  FallbackCode,
   ItemStatus,
   ProjectWorkspace,
   QuestionCategoryGroup,
@@ -270,6 +271,33 @@ function formatOriginLabel(source?: string | null): string {
   if (source === "reply_2") return "Reply 2";
   if (source === "reply_3") return "Reply 3";
   return source;
+}
+
+function formatAiFallbackNotice(code: FallbackCode): string {
+  switch (code) {
+    case "quota_exhausted":
+      return "Daily AI quota is exhausted — Basic mode (non-AI rules) was used with verified quotes.";
+    case "rate_limited":
+      return "AI rate limit reached — Basic mode (non-AI rules) was used with verified quotes. Wait a moment before retrying AI.";
+    case "service_unavailable":
+      return "Gemini AI provider is temporarily unavailable — Basic mode (non-AI rules) was used with verified quotes.";
+    case "timeout":
+      return "AI request timed out — Basic mode (non-AI rules) was used with verified quotes.";
+    case "auth":
+      return "AI authentication failed (invalid or unauthorized server API key) — Basic mode (non-AI rules) was used with verified quotes.";
+    case "invalid_request":
+      return "AI request configuration was rejected — Basic mode (non-AI rules) was used with verified quotes.";
+    case "model_unavailable":
+      return "Configured AI model is currently unavailable — Basic mode (non-AI rules) was used with verified quotes.";
+    case "bad_json":
+      return "AI returned an unreadable response — Basic mode (non-AI rules) was used with verified quotes.";
+    case "no_key":
+      return "AI is not set up on this server — Basic mode (non-AI rules) was used with verified quotes.";
+    case "disabled":
+      return "Basic mode (non-AI rules) is active — results were generated without AI.";
+    default:
+      return "AI could not finish right now — Basic mode (non-AI rules) was used with verified quotes.";
+  }
 }
 
 function formatErrorGuidance(err: unknown): {
@@ -843,7 +871,7 @@ export default function App() {
             controller.signal
           );
           if (requestIdRef.current === myReqId && !controller.signal.aborted) {
-            if (hybridResult.verification.llm_succeeded) {
+            if (hybridResult.verification.llm_succeeded && hybridResult.verification.analysis_mode === "hybrid") {
               const fastMap = new Map(
                 fastResult.review_items.map((it) => [`${it.field}::${it.quote || ""}`, it.status])
               );
@@ -874,6 +902,18 @@ export default function App() {
             !controller.signal.aborted &&
             !(stage2Err instanceof Error && "kind" in stage2Err && (stage2Err as { kind?: string }).kind === "aborted")
           ) {
+            const errKind =
+              stage2Err && typeof stage2Err === "object" && "kind" in stage2Err
+                ? String((stage2Err as { kind?: string }).kind)
+                : "other";
+            const mappedCode: FallbackCode =
+              errKind === "timeout"
+                ? "timeout"
+                : errKind === "rate_limited"
+                  ? "rate_limited"
+                  : errKind === "validation"
+                    ? "invalid_request"
+                    : "other";
             syncOutputsFromAnalysis(
               {
                 ...fastResult,
@@ -882,8 +922,8 @@ export default function App() {
                   llm_attempted: true,
                   llm_succeeded: false,
                   analysis_mode: "hybrid_fallback",
-                  fallback_code: "other",
-                  fallback_reason: "AI unavailable — basic mode used with verified quotes.",
+                  fallback_code: mappedCode,
+                  fallback_reason: formatAiFallbackNotice(mappedCode),
                 },
               },
               false
@@ -1467,14 +1507,19 @@ export default function App() {
       }
       return null;
     }
-    if (analysis.verification.analysis_mode === "hybrid_fallback") {
-      const code = analysis.verification.fallback_code || "other";
+    const isFallback =
+      analysis.verification.analysis_mode === "hybrid_fallback" ||
+      (analysis.verification.llm_attempted &&
+        !analysis.verification.llm_succeeded &&
+        analysis.verification.fallback_code !== "disabled");
+    if (isFallback) {
+      const code: FallbackCode = analysis.verification.fallback_code || "other";
       const key = `fallback-${code}`;
       if (dismissedNoticeKey !== key) {
         return {
           key,
           tone: "warning",
-          text: `AI call failed (${code}) — Basic mode (no AI) was used with verified quotes.`,
+          text: formatAiFallbackNotice(code),
         };
       }
     }
@@ -1484,7 +1529,11 @@ export default function App() {
         return { key, tone: "warning", text: analysis.language_notice.message };
       }
     }
-    if (aiRefinedNotice) {
+    if (
+      aiRefinedNotice &&
+      analysis.verification.analysis_mode === "hybrid" &&
+      analysis.verification.llm_succeeded
+    ) {
       const key = `refined-${aiRefinedNotice}`;
       if (dismissedNoticeKey !== key) {
         return { key, tone: "info", text: aiRefinedNotice };
@@ -1494,7 +1543,7 @@ export default function App() {
       return {
         key: "ai-not-configured",
         tone: "info",
-        text: "AI is not set up on this server. Basic mode is used.",
+        text: "AI is not set up on this server. Basic mode (non-AI rules) is used.",
       };
     }
     return null;
@@ -1511,15 +1560,25 @@ export default function App() {
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const activeProjectsCount = projects.filter((p) => !p.archived).length;
 
-  const aiModeLabel =
-    analysis?.verification.analysis_mode === "hybrid"
-      ? "AI extraction on"
-      : analysis?.verification.analysis_mode === "hybrid_fallback"
-        ? "Basic mode (AI failed)"
+  const aiSucceeded =
+    analysis?.verification.analysis_mode === "hybrid" &&
+    analysis?.verification.llm_succeeded === true;
+  const aiFailed =
+    analysis?.verification.analysis_mode === "hybrid_fallback" ||
+    (analysis?.verification.llm_attempted === true &&
+      analysis?.verification.llm_succeeded === false &&
+      analysis?.verification.fallback_code !== "disabled");
+
+  const aiModeLabel = aiSucceeded
+    ? "AI extraction on"
+    : aiFailed
+      ? "Basic mode (non-AI · AI unavailable)"
+      : refiningWithAi
+        ? "Basic mode ready (checking AI…)"
         : llmConfigured === false
-          ? "Basic mode (no AI key)"
-          : !useLlm || doNotSendToAi
-            ? "Basic mode (no AI)"
+          ? "Basic mode (non-AI · no key)"
+          : !useLlm || doNotSendToAi || analysis?.verification.analysis_mode === "rules_only"
+            ? "Basic mode (non-AI)"
             : "AI ready";
 
   return (
@@ -2715,7 +2774,10 @@ export default function App() {
                       <span>
                         Verified quotes:{" "}
                         <strong>{analysis.review_items.filter((i) => i.status !== "missing").length}</strong> ·{" "}
-                        {analysis.verification.llm_dropped_unverified} unverified discarded
+                        {analysis.verification.llm_dropped_unverified} unverified discarded ·{" "}
+                        <strong>
+                          {aiSucceeded ? "AI-assisted + rules" : "Basic mode (non-AI rules)"}
+                        </strong>
                       </span>
                       {analysis.evidence && (
                         <span>

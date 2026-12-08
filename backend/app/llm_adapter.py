@@ -12,23 +12,45 @@ from .schemas import FallbackCode, LLMExtractedItem, LLMExtractionEnvelope, LLMS
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
-DEFAULT_FALLBACK_MODEL = "gemini-3.6-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.6-flash"
+DEFAULT_FALLBACK_MODEL = "gemini-3.8-flash"
 PROMPT_VERSION = "v3"
-REQUEST_TIMEOUT_SECONDS = 8.0
-_RETRY_BACKOFF_SECONDS = 0.35
+
+# Timeout & budget policy:
+# - generate_content requires >= 10s (10,000 ms) minimum server deadline (X-Server-Timeout >= 10)
+# - 15s per request gives Gemini Flash enough time for structured JSON without blocking Render/UI (65s frontend cap)
+MIN_GENERATE_CONTENT_TIMEOUT_SECONDS = 10.0
+REQUEST_TIMEOUT_SECONDS = 15.0
+GENERATE_CONTENT_TIMEOUT_SECONDS = 15.0
+TOTAL_LLM_BUDGET_SECONDS = 42.0
+
+_RETRY_BACKOFF_SECONDS = 1.0
+_MAX_RETRY_BACKOFF_SECONDS = 4.0
+_TRANSIENT_MAX_ATTEMPTS = 2
+_QUOTA_EXHAUSTED_COOLDOWN_SECONDS = 900.0
+_RATE_LIMIT_COOLDOWN_SECONDS = 45.0
+_SERVICE_UNAVAILABLE_COOLDOWN_SECONDS = 30.0
+_MODEL_UNAVAILABLE_COOLDOWN_SECONDS = 1800.0
+_ACCESS_CHECK_CACHE_TTL_SECONDS = 1800.0
 
 # Remember across the process if the configured endpoint/model rejects generation_config
 _omit_generation_config = False
 
-# Bounded in-memory cache keyed by SHA-256 of (PROMPT_VERSION, model, normalized inputs)
+# Bounded in-memory response cache keyed by SHA-256 of (PROMPT_VERSION, model, normalized inputs)
 _MAX_CACHE_ENTRIES = 128
 _response_cache: Dict[str, Tuple[List[LLMExtractedItem], str]] = {}
+
+# Per-(key_fingerprint, model_name) health cooldowns and model accessibility lookup cache
+_model_cooldowns: Dict[Tuple[str, str], Tuple[float, FallbackCode, str]] = {}
+_model_access_cache: Dict[Tuple[str, str], Tuple[float, bool, Optional[FallbackCode], str]] = {}
 
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"(?:\+?\d[\d\s().-]{7,}\d)")
-_API_KEY_LEAK_RE = re.compile(r"(AIza[0-9A-Za-z_-]{10,}|([?&]key=)[^&\s]+)")
+_API_KEY_LEAK_RE = re.compile(
+    r"(AIza[0-9A-Za-z_-]{10,}|([?&]key=)[^&\s]+|(?i:bearer\s+)[A-Za-z0-9._-]+|(?i:x-goog-api-key[\"']?\s*[:=]\s*[\"']?)[^\"'\s,}]+)"
+)
+_RETRY_DELAY_RE = re.compile(r"retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*s", re.IGNORECASE)
 
 # Flat inline JSON Schema (no $defs, $ref, or anyOf) compatible with Gemini Interactions structured output
 _EXTRACTION_RESPONSE_SCHEMA: Dict[str, Any] = {
@@ -138,8 +160,8 @@ def _sanitize_error_text(raw: Any) -> str:
     return txt[:280]
 
 
-def _extract_safe_error_details(exc: Exception) -> Tuple[Optional[int], str]:
-    """Extract (http_status, sanitized_message) from google-genai or _gaos exceptions without leaking keys."""
+def _extract_safe_error_details(exc: Exception) -> Tuple[Optional[int], str, str]:
+    """Extract (http_status, api_error_code, sanitized_message) without leaking keys or auth headers."""
     raw_resp = getattr(exc, "raw_response", None)
     http_status = (
         getattr(exc, "status_code", None)
@@ -151,13 +173,26 @@ def _extract_safe_error_details(exc: Exception) -> Tuple[Optional[int], str]:
 
     data_obj = getattr(exc, "data", None)
     err_obj = getattr(data_obj, "error", None)
+    details_obj = getattr(exc, "details", None)
+    details_err = details_obj.get("error", {}) if isinstance(details_obj, dict) else {}
+
+    api_error_code = (
+        getattr(err_obj, "code", None)
+        or (err_obj.get("code") if isinstance(err_obj, dict) else None)
+        or (details_err.get("status") if isinstance(details_err, dict) else None)
+        or getattr(exc, "status", None)
+    )
+    code_str = str(api_error_code or "").strip().lower()
+
     raw_msg = (
         getattr(err_obj, "message", None)
+        or (err_obj.get("message") if isinstance(err_obj, dict) else None)
+        or (details_err.get("message") if isinstance(details_err, dict) else None)
         or getattr(exc, "message", None)
         or getattr(exc, "body", None)
         or str(exc)
     )
-    return http_status, _sanitize_error_text(raw_msg)
+    return http_status, code_str, _sanitize_error_text(raw_msg)
 
 
 def _extract_response_text(interaction: Any) -> str:
@@ -206,48 +241,263 @@ def _is_generation_param_rejection(exc: Exception) -> bool:
     )
 
 
-def _classify_error(exc: Exception) -> Tuple[FallbackCode, bool, str]:
-    """Return (fallback_code, is_transient, short_readable_reason)."""
+def _compute_backoff_seconds(attempt: int) -> float:
+    return min(_RETRY_BACKOFF_SECONDS * (2 ** attempt), _MAX_RETRY_BACKOFF_SECONDS)
+
+
+def _classify_error(exc: Exception) -> Tuple[FallbackCode, bool, float, bool, str]:
+    """Return (fallback_code, should_retry, cooldown_seconds, project_wide, short_readable_reason)."""
     if isinstance(exc, (ValidationError, json.JSONDecodeError)):
-        return "bad_json", False, "bad_json: Model returned invalid JSON/schema; using rule engine."
+        return (
+            "bad_json",
+            False,
+            0.0,
+            False,
+            "bad_json: Model returned invalid JSON/schema; using rule engine.",
+        )
 
     name = type(exc).__name__.lower()
-    http_status, clean_msg = _extract_safe_error_details(exc)
-    msg = f"{clean_msg} {exc}".lower()
+    http_status, api_code, clean_msg = _extract_safe_error_details(exc)
+    msg = f"{api_code} {clean_msg} {exc}".lower()
 
-    if "timeout" in name or "timed out" in msg or "timeout" in msg or http_status == 504:
-        return "timeout", True, "timeout: AI request timed out; using rule engine."
+    if (
+        "timeout" in name
+        or http_status == 504
+        or api_code == "deadline_exceeded"
+        or "timed out" in msg
+        or "deadline exceeded" in msg
+        or "timeout" in msg
+    ):
+        return (
+            "timeout",
+            False,
+            0.0,
+            False,
+            "timeout: AI request timed out; using rule engine.",
+        )
 
-    if http_status == 429 or "429" in msg or "rate limit" in msg or "rate_limit" in msg or "resource_exhausted" in msg or "quota" in msg:
-        return "rate_limited", True, "rate_limited: AI rate limit reached; using rule engine."
+    if (
+        http_status in (401, 403)
+        or api_code in ("authentication", "permission_denied", "unauthenticated")
+        or any(k in msg for k in ("401", "403", "api key", "api_key", "unauthenticated", "unauthorized", "permission"))
+    ):
+        return (
+            "auth",
+            False,
+            0.0,
+            True,
+            "auth: AI authentication failed; using rule engine.",
+        )
 
-    if http_status in (401, 403) or any(k in msg for k in ("401", "403", "api key", "api_key", "unauthenticated", "unauthorized", "permission")):
-        return "auth", False, "auth: AI authentication failed; using rule engine."
+    if (
+        http_status == 429
+        or api_code in ("quota_exceeded", "rate_limit_exceeded", "too_many_requests", "resource_exhausted")
+        or any(k in msg for k in ("429", "rate limit", "rate_limit", "too many requests", "resource_exhausted", "quota"))
+    ):
+        is_daily_quota = api_code == "quota_exceeded" or any(
+            k in msg
+            for k in (
+                "perday",
+                "per_day",
+                "per day",
+                "daily",
+                "limit: 0",
+                "limit:0",
+                "exceeded your current quota",
+                "plan and billing",
+                "check your plan",
+                "quota_metric",
+            )
+        )
+        if is_daily_quota:
+            project_wide = any(k in msg for k in ("limit: 0", "limit:0", "free_tier", "billing", "project"))
+            return (
+                "quota_exhausted",
+                False,
+                _QUOTA_EXHAUSTED_COOLDOWN_SECONDS,
+                project_wide,
+                "quota_exhausted: Daily AI quota exceeded; using rule engine.",
+            )
+        delay_match = _RETRY_DELAY_RE.search(msg)
+        requested_wait = float(delay_match.group(1)) if delay_match else 0.0
+        can_quick_retry = requested_wait < 10.0
+        return (
+            "rate_limited",
+            can_quick_retry,
+            _RATE_LIMIT_COOLDOWN_SECONDS,
+            False,
+            "rate_limited: AI rate limit reached; using rule engine.",
+        )
 
-    if http_status == 404 or "notfound" in name:
-        return "other", False, f"other: Model not found/unavailable ({type(exc).__name__}: {clean_msg[:120]}); using rule engine."
+    if (
+        http_status == 404
+        or api_code in ("not_found", "model_not_found")
+        or "notfound" in name
+        or "not found" in msg
+    ):
+        return (
+            "model_unavailable",
+            False,
+            _MODEL_UNAVAILABLE_COOLDOWN_SECONDS,
+            False,
+            f"model_unavailable: Model not available ({type(exc).__name__}: {clean_msg[:120]}); using rule engine.",
+        )
+
+    if (
+        http_status in (400, 416)
+        or api_code in ("invalid_request", "failed_precondition", "out_of_range", "parameter_unknown", "invalid_argument")
+        or "badrequest" in name
+        or "invalid_argument" in msg
+    ):
+        return (
+            "invalid_request",
+            False,
+            0.0,
+            False,
+            f"invalid_request: AI request rejected ({type(exc).__name__}: {clean_msg[:120]}); using rule engine.",
+        )
+
+    if (
+        http_status == 503
+        or api_code == "service_unavailable"
+        or "serviceunavailable" in name
+        or any(k in msg for k in ("503", "service unavailable", "temporarily unavailable", "overloaded"))
+    ):
+        return (
+            "service_unavailable",
+            True,
+            _SERVICE_UNAVAILABLE_COOLDOWN_SECONDS,
+            False,
+            "service_unavailable: AI provider temporarily unavailable; using rule engine.",
+        )
 
     if (
         (http_status is not None and 500 <= http_status < 600)
         or "servererror" in name
-        or any(k in msg for k in ("500", "502", "503", "unavailable", "internal", "connection"))
+        or any(k in msg for k in ("500", "502", "internal", "connection"))
     ):
-        return "other", True, f"other: Transient AI service error ({type(exc).__name__}: {clean_msg[:120]}); using rule engine."
+        return (
+            "other",
+            True,
+            _SERVICE_UNAVAILABLE_COOLDOWN_SECONDS,
+            False,
+            f"other: Transient AI service error ({type(exc).__name__}: {clean_msg[:120]}); using rule engine.",
+        )
 
-    return "other", False, f"other: AI call failed ({type(exc).__name__}: {clean_msg[:120]}); using rule engine."
+    return (
+        "other",
+        False,
+        0.0,
+        False,
+        f"other: AI call failed ({type(exc).__name__}: {clean_msg[:120]}); using rule engine.",
+    )
+
+
+def _key_fingerprint(api_key: str) -> str:
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:12]
+
+
+def _get_blocked_model_state(key_fp: str, model_name: str) -> Optional[Tuple[FallbackCode, str]]:
+    entry = _model_cooldowns.get((key_fp, model_name))
+    if not entry:
+        return None
+    expires_at, code, reason = entry
+    if time.monotonic() >= expires_at:
+        _model_cooldowns.pop((key_fp, model_name), None)
+        return None
+    return code, reason
+
+
+def _record_model_cooldown(key_fp: str, model_name: str, code: FallbackCode, cooldown_seconds: float, reason: str) -> None:
+    if cooldown_seconds > 0:
+        _model_cooldowns[(key_fp, model_name)] = (time.monotonic() + cooldown_seconds, code, reason)
+
+
+def _verify_model_accessible(
+    client: Any,
+    key_fp: str,
+    model_name: str,
+) -> Tuple[bool, Optional[FallbackCode], str]:
+    """Check in-process health and verify model existence/access via models.get without consuming generation quota."""
+    blocked = _get_blocked_model_state(key_fp, model_name)
+    if blocked:
+        return False, blocked[0], blocked[1]
+
+    cached_access = _model_access_cache.get((key_fp, model_name))
+    if cached_access and time.monotonic() < cached_access[0]:
+        return cached_access[1], cached_access[2], cached_access[3]
+
+    models_api = getattr(client, "models", None)
+    get_fn = getattr(models_api, "get", None)
+    if not callable(get_fn):
+        return True, None, ""
+
+    try:
+        info = get_fn(model=model_name)
+        actions = (
+            getattr(info, "supported_actions", None)
+            or getattr(info, "supported_generation_methods", None)
+            or []
+        )
+        if actions and not any("generate" in str(a).lower() or "interaction" in str(a).lower() for a in actions):
+            reason = f"model_unavailable: Model {model_name} does not support text generation; using rule engine."
+            _record_model_cooldown(key_fp, model_name, "model_unavailable", _MODEL_UNAVAILABLE_COOLDOWN_SECONDS, reason)
+            _model_access_cache[(key_fp, model_name)] = (
+                time.monotonic() + _ACCESS_CHECK_CACHE_TTL_SECONDS,
+                False,
+                "model_unavailable",
+                reason,
+            )
+            return False, "model_unavailable", reason
+
+        _model_access_cache[(key_fp, model_name)] = (
+            time.monotonic() + _ACCESS_CHECK_CACHE_TTL_SECONDS,
+            True,
+            None,
+            "",
+        )
+        return True, None, ""
+    except Exception as exc:
+        code, transient, cooldown_s, _pw, reason = _classify_error(exc)
+        if not transient:
+            effective_code: FallbackCode = "auth" if code == "auth" else "model_unavailable"
+            if cooldown_s > 0 or effective_code == "model_unavailable":
+                _record_model_cooldown(
+                    key_fp,
+                    model_name,
+                    effective_code,
+                    cooldown_s or _MODEL_UNAVAILABLE_COOLDOWN_SECONDS,
+                    reason,
+                )
+            _model_access_cache[(key_fp, model_name)] = (
+                time.monotonic() + _ACCESS_CHECK_CACHE_TTL_SECONDS,
+                False,
+                effective_code,
+                reason,
+            )
+            return False, effective_code, reason
+        logger.warning("Model access check hit transient error model=%s code=%s", model_name, code)
+        return False, code, reason
 
 
 def _try_generate_content_fallback(
     client: Any,
     model_name: str,
     prompt: str,
+    timeout_seconds: float,
     trace_out: Optional[List[str]] = None,
-) -> Optional[List[LLMExtractedItem]]:
-    """Fallback to standard client.models.generate_content if Interactions API fails on schema/server error/timeout."""
+) -> Tuple[Optional[List[LLMExtractedItem]], Optional[Tuple[FallbackCode, float, bool, str]]]:
+    """Fallback to client.models.generate_content enforcing Gemini's >=10s server deadline."""
     models_api = getattr(client, "models", None)
     if models_api is None or not hasattr(models_api, "generate_content"):
-        return None
+        return None, None
+    if timeout_seconds < MIN_GENERATE_CONTENT_TIMEOUT_SECONDS:
+        if trace_out is not None:
+            trace_out.append(f"gc:{model_name}:skipped_budget({timeout_seconds:.1f}s<10s)")
+        return None, None
+
     t0 = time.monotonic()
+    effective_ms = max(10000, int(round(timeout_seconds * 1000)))
     try:
         from google.genai import types
 
@@ -256,49 +506,66 @@ def _try_generate_content_fallback(
             response_mime_type="application/json",
             response_json_schema=_EXTRACTION_RESPONSE_SCHEMA,
             temperature=0.0,
-            http_options=types.HttpOptions(timeout=int(REQUEST_TIMEOUT_SECONDS * 1000)),
+            http_options=types.HttpOptions(timeout=effective_ms),
         )
         resp = models_api.generate_content(model=model_name, contents=prompt, config=cfg)
         raw_text = _extract_response_text(resp)
         if not raw_text.strip():
             if trace_out is not None:
                 trace_out.append(f"gc:{model_name}:empty({int((time.monotonic()-t0)*1000)}ms)")
-            return None
+            return None, None
         envelope = LLMExtractionEnvelope.model_validate_json(_strip_json_fences(raw_text))
         logger.info("LLM generate_content fallback succeeded model=%s items=%d", model_name, len(envelope.items))
-        return envelope.items
+        return envelope.items, None
     except Exception as gc_exc:
-        http_status, clean_msg = _extract_safe_error_details(gc_exc)
+        http_status, _, clean_msg = _extract_safe_error_details(gc_exc)
+        code, _transient, cooldown_s, project_wide, readable = _classify_error(gc_exc)
         if trace_out is not None:
             trace_out.append(
                 f"gc:{model_name}:{http_status or type(gc_exc).__name__}({int((time.monotonic()-t0)*1000)}ms):{clean_msg[:80]}"
             )
         logger.warning(
-            "LLM generate_content fallback failed model=%s http_status=%s err=%s msg=%s",
+            "LLM generate_content fallback failed model=%s code=%s http_status=%s err=%s msg=%s",
             model_name,
+            code,
             http_status,
             type(gc_exc).__name__,
             clean_msg,
         )
-        return None
+        return None, (code, cooldown_s, project_wide, readable)
 
 
 def _invoke_single_model(
     client: Any,
+    key_fp: str,
     model_name: str,
     prompt: str,
-) -> Tuple[Optional[List[LLMExtractedItem]], FallbackCode, str]:
-    """Attempt one model with 1 transient retry, generation_config/schema resilience, and safe logs."""
+    deadline_monotonic: float,
+) -> Tuple[Optional[List[LLMExtractedItem]], FallbackCode, bool, str]:
+    """Attempt one model with bounded exponential backoff, >=10s generate_content deadline, and safe logs."""
     global _omit_generation_config
+    blocked = _get_blocked_model_state(key_fp, model_name)
+    if blocked:
+        logger.info("Skipping model=%s due to cached cooldown code=%s", model_name, blocked[0])
+        return None, blocked[0], blocked[0] == "quota_exhausted", blocked[1]
+
     started = time.monotonic()
     last_code: FallbackCode = "other"
     last_reason = "other: AI call failed; using rule engine."
+    last_cooldown = 0.0
+    last_project_wide = False
     trace: List[str] = []
     gen_cfg: Dict[str, Any] = (
         {"thinking_level": "low"} if "gemini-3" in model_name.lower() else {"temperature": 0.0}
     )
 
-    for attempt in range(2):
+    for attempt in range(_TRANSIENT_MAX_ATTEMPTS):
+        remaining = deadline_monotonic - time.monotonic()
+        if remaining <= 1.0:
+            last_code = "timeout"
+            last_reason = "timeout: AI request time budget exhausted; using rule engine."
+            break
+        req_timeout = min(REQUEST_TIMEOUT_SECONDS, remaining)
         t0 = time.monotonic()
         try:
             kwargs: Dict[str, Any] = {
@@ -310,7 +577,7 @@ def _invoke_single_model(
                     "mime_type": "application/json",
                     "schema": _EXTRACTION_RESPONSE_SCHEMA,
                 },
-                "timeout": REQUEST_TIMEOUT_SECONDS,
+                "timeout": req_timeout,
                 "store": False,
             }
             if not _omit_generation_config:
@@ -319,7 +586,7 @@ def _invoke_single_model(
             try:
                 interaction = client.interactions.create(**kwargs)
             except Exception as exc:
-                http_status, _ = _extract_safe_error_details(exc)
+                http_status, _, _ = _extract_safe_error_details(exc)
                 is_gen_reject = _is_generation_param_rejection(exc)
                 if not _omit_generation_config and (is_gen_reject or (http_status is not None and http_status >= 500)):
                     logger.info("Retrying interactions.create without generation_config model=%s.", model_name)
@@ -334,7 +601,7 @@ def _invoke_single_model(
             if not raw_text or not str(raw_text).strip():
                 last_code = "bad_json"
                 last_reason = "bad_json: Empty model response; using rule engine."
-                return None, last_code, last_reason
+                return None, last_code, False, last_reason
 
             cleaned = _strip_json_fences(str(raw_text))
             envelope = LLMExtractionEnvelope.model_validate_json(cleaned)
@@ -347,12 +614,14 @@ def _invoke_single_model(
                 elapsed_ms,
                 len(envelope.items),
             )
-            return envelope.items, "other", ""
+            return envelope.items, "other", False, ""
         except Exception as exc:
-            code, transient, readable = _classify_error(exc)
-            http_status, clean_msg = _extract_safe_error_details(exc)
+            code, should_retry, cooldown_s, project_wide, readable = _classify_error(exc)
+            http_status, _, clean_msg = _extract_safe_error_details(exc)
             last_code = code
             last_reason = readable
+            last_cooldown = cooldown_s
+            last_project_wide = project_wide
             trace.append(
                 f"ia#{attempt+1}:{model_name}:{http_status or type(exc).__name__}({int((time.monotonic()-t0)*1000)}ms):{clean_msg[:80]}"
             )
@@ -365,18 +634,38 @@ def _invoke_single_model(
                 type(exc).__name__,
                 clean_msg,
             )
-            if not transient or attempt == 1:
+            if not should_retry or attempt >= _TRANSIENT_MAX_ATTEMPTS - 1:
                 break
-            time.sleep(_RETRY_BACKOFF_SECONDS)
+            backoff = _compute_backoff_seconds(attempt)
+            if (deadline_monotonic - time.monotonic()) < (backoff + 2.0):
+                break
+            time.sleep(backoff)
 
-    # Once Interactions attempts exhaust (not on auth or rate_limited), try models.generate_content cleanly
-    if last_code not in ("auth", "rate_limited"):
-        gc_items = _try_generate_content_fallback(client, model_name, prompt, trace_out=trace)
-        if gc_items is not None:
-            return gc_items, "other", ""
+    # Try models.generate_content only for non-auth/non-quota/available-model failures with >=10s budget
+    if last_code not in ("auth", "quota_exhausted", "rate_limited", "model_unavailable"):
+        remaining = deadline_monotonic - time.monotonic()
+        if remaining >= MIN_GENERATE_CONTENT_TIMEOUT_SECONDS:
+            gc_timeout = min(GENERATE_CONTENT_TIMEOUT_SECONDS, remaining)
+            gc_items, gc_err = _try_generate_content_fallback(
+                client,
+                model_name,
+                prompt,
+                timeout_seconds=gc_timeout,
+                trace_out=trace,
+            )
+            if gc_items is not None:
+                return gc_items, "other", False, ""
+            if gc_err is not None:
+                gc_code, gc_cooldown, gc_project_wide, gc_readable = gc_err
+                if gc_code in ("auth", "quota_exhausted", "rate_limited", "model_unavailable"):
+                    last_code = gc_code
+                    last_cooldown = gc_cooldown
+                    last_project_wide = gc_project_wide
+                    last_reason = gc_readable
 
+    _record_model_cooldown(key_fp, model_name, last_code, last_cooldown, last_reason)
     trace_str = f" [{' | '.join(trace)}]" if trace else ""
-    return None, last_code, f"{last_reason}{trace_str}"
+    return None, last_code, last_project_wide, f"{last_reason}{trace_str}"
 
 
 def extract_with_gemini(
@@ -440,19 +729,51 @@ def extract_with_gemini(
     sdk_cfg = getattr(interactions_obj, "sdk_configuration", None)
     if sdk_cfg is not None and hasattr(sdk_cfg, "retry_config"):
         sdk_cfg.retry_config = None
-    prompt = _build_prompt(request_text, reply_text, replies_list)
 
-    items, code, reason = _invoke_single_model(client, model_name, prompt)
+    key_fp = _key_fingerprint(api_key)
+    prompt = _build_prompt(request_text, reply_text, replies_list)
+    deadline = time.monotonic() + TOTAL_LLM_BUDGET_SECONDS
+
+    items, code, project_wide, reason = _invoke_single_model(
+        client,
+        key_fp,
+        model_name,
+        prompt,
+        deadline_monotonic=deadline,
+    )
     used_model = model_name
 
-    if items is None and code != "auth" and fallback_model and fallback_model != model_name:
-        logger.info("Trying GEMINI_FALLBACK_MODEL=%s", fallback_model)
-        fb_items, fb_code, fb_reason = _invoke_single_model(client, fallback_model, prompt)
-        if fb_items is not None:
-            items = fb_items
-            used_model = fallback_model
+    should_try_fallback = (
+        items is None
+        and fallback_model
+        and fallback_model != model_name
+        and code != "auth"
+        and not project_wide
+        and code != "invalid_request"
+        and (deadline - time.monotonic()) >= MIN_GENERATE_CONTENT_TIMEOUT_SECONDS
+    )
+
+    if should_try_fallback:
+        accessible, access_code, access_reason = _verify_model_accessible(client, key_fp, fallback_model)
+        if not accessible:
+            logger.info("Skipping inaccessible GEMINI_FALLBACK_MODEL=%s code=%s", fallback_model, access_code)
+            if access_code == "auth":
+                code, reason = "auth", access_reason
         else:
-            code, reason = fb_code, fb_reason
+            logger.info("Trying verified GEMINI_FALLBACK_MODEL=%s", fallback_model)
+            fb_items, fb_code, _fb_pw, fb_reason = _invoke_single_model(
+                client,
+                key_fp,
+                fallback_model,
+                prompt,
+                deadline_monotonic=deadline,
+            )
+            if fb_items is not None:
+                items = fb_items
+                used_model = fallback_model
+            else:
+                code, reason = fb_code, fb_reason
+                used_model = fallback_model
 
     if items is not None:
         if len(_response_cache) >= _MAX_CACHE_ENTRIES:

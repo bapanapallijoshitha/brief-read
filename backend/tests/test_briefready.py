@@ -432,10 +432,15 @@ def test_llm_adapter_hardening_codes_retries_and_fallback_model(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
     monkeypatch.setenv("GEMINI_MODEL", "primary-model")
     monkeypatch.delenv("GEMINI_FALLBACK_MODEL", raising=False)
+    monkeypatch.setattr(la.time, "sleep", lambda _secs: None)
 
     call_log = []
 
     def make_fake_genai(handler):
+        la._model_cooldowns.clear()
+        la._model_access_cache.clear()
+        la._response_cache.clear()
+
         class FakeInteractions:
             def create(self, **kwargs):
                 call_log.append(kwargs)
@@ -452,16 +457,17 @@ def test_llm_adapter_hardening_codes_retries_and_fallback_model(monkeypatch):
         monkeypatch.setitem(sys.modules, "google", fake_google)
         monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
 
-    # 3. Timeout retries once -> timeout code
+    # 3. Timeout does not double-hang on identical Interactions call -> timeout code
     call_log.clear()
     make_fake_genai(lambda kw: (_ for _ in ()).throw(TimeoutError("Request timed out")))
     items, ok, model, reason, code = la.extract_with_gemini("Req timeout test")
-    assert not ok and code == "timeout" and len(call_log) == 2
-    assert call_log[0]["timeout"] == la.REQUEST_TIMEOUT_SECONDS
+    assert not ok and code == "timeout" and len(call_log) == 1
+    assert call_log[0]["timeout"] <= la.REQUEST_TIMEOUT_SECONDS
+    assert call_log[0]["timeout"] >= la.MIN_GENERATE_CONTENT_TIMEOUT_SECONDS
 
-    # 4. 429 rate limit retries once -> rate_limited code
+    # 4. 429 RPM rate limit retries once with backoff -> rate_limited code
     call_log.clear()
-    make_fake_genai(lambda kw: (_ for _ in ()).throw(RuntimeError("429 Resource exhausted")))
+    make_fake_genai(lambda kw: (_ for _ in ()).throw(RuntimeError("429 Rate limit exceeded")))
     items, ok, model, reason, code = la.extract_with_gemini("Req 429 test")
     assert not ok and code == "rate_limited" and len(call_log) == 2
 
@@ -489,7 +495,6 @@ def test_llm_adapter_hardening_codes_retries_and_fallback_model(monkeypatch):
 
     # 8. generation_config rejected -> retries without it and remembers for process
     call_log.clear()
-    la._response_cache.clear()
 
     def reject_temp(kw):
         if "generation_config" in kw:
@@ -508,7 +513,6 @@ def test_llm_adapter_hardening_codes_retries_and_fallback_model(monkeypatch):
 
     # 9. GEMINI_FALLBACK_MODEL tried when primary fails
     call_log.clear()
-    la._response_cache.clear()
     monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "fallback-model")
 
     def primary_fails_fallback_wins(kw):
@@ -521,6 +525,161 @@ def test_llm_adapter_hardening_codes_retries_and_fallback_model(monkeypatch):
     assert ok and model == "fallback-model"
     la._omit_generation_config = False
     la._response_cache.clear()
+    la._model_cooldowns.clear()
+    la._model_access_cache.clear()
+
+
+def test_gemini_granular_errors_timeout_floor_and_fallback_accessibility(monkeypatch, caplog):
+    import sys
+    import types
+    from google.genai import types as genai_types
+    from app import llm_adapter as la
+
+    monkeypatch.setenv("LLM_ENABLED", "true")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaFakeSecretShouldNeverLeak12345")
+    monkeypatch.setenv("GEMINI_MODEL", "primary-model")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "fallback-model")
+
+    sleep_calls = []
+    monkeypatch.setattr(la.time, "sleep", lambda s: sleep_calls.append(s))
+
+    def reset_state():
+        la._response_cache.clear()
+        la._model_cooldowns.clear()
+        la._model_access_cache.clear()
+        la._omit_generation_config = False
+        sleep_calls.clear()
+
+    def install_fake_sdk(interactions_fn, gc_fn=None, get_model_fn=None):
+        ia_calls = []
+        gc_calls = []
+        get_calls = []
+
+        class FakeInteractions:
+            def create(self, **kwargs):
+                ia_calls.append(kwargs)
+                return interactions_fn(kwargs)
+
+        class FakeModels:
+            def generate_content(self, **kwargs):
+                gc_calls.append(kwargs)
+                if gc_fn is None:
+                    raise RuntimeError("500 generate_content disabled in mock")
+                return gc_fn(kwargs)
+
+            def get(self, model):
+                get_calls.append(model)
+                if get_model_fn is None:
+                    return types.SimpleNamespace(supported_actions=["generateContent"])
+                return get_model_fn(model)
+
+        class FakeClient:
+            def __init__(self, api_key=None):
+                self.interactions = FakeInteractions()
+                self.models = FakeModels()
+
+        fake_genai = types.ModuleType("google.genai")
+        fake_genai.Client = FakeClient
+        fake_genai.types = genai_types
+        fake_google = types.ModuleType("google")
+        fake_google.genai = fake_genai
+        monkeypatch.setitem(sys.modules, "google", fake_google)
+        monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
+        return ia_calls, gc_calls, get_calls
+
+    # 1. Timeout enforces >= 10s deadline on generate_content fallback and succeeds
+    reset_state()
+    ia_calls, gc_calls, _ = install_fake_sdk(
+        lambda kw: (_ for _ in ()).throw(TimeoutError("Request timed out")),
+        gc_fn=lambda kw: types.SimpleNamespace(
+            text='{"items":[{"category":"deliverable","field":"project_type","status":"confirmed","quote":"website"}]}'
+        ),
+    )
+    items, ok, model, reason, code = la.extract_with_gemini("Build a website")
+    assert ok and len(items) == 1 and len(ia_calls) == 1 and len(gc_calls) == 1
+    assert gc_calls[0]["config"].http_options.timeout >= 10000
+    assert la.GENERATE_CONTENT_TIMEOUT_SECONDS >= 10.0
+
+    # 2. 429 Daily Quota Exhausted -> zero retries, fallback skipped on project limit:0, cooldown blocks repeat
+    reset_state()
+    class QuotaErr(RuntimeError):
+        status_code = 429
+
+    ia_calls, gc_calls, _ = install_fake_sdk(
+        lambda kw: (_ for _ in ()).throw(
+            QuotaErr("You exceeded your current quota, per day limit: 0 for project metric")
+        )
+    )
+    items, ok, model, reason, code = la.extract_with_gemini("Build a website quota 1")
+    assert not ok and code == "quota_exhausted"
+    assert len(ia_calls) == 1 and len(gc_calls) == 0 and sleep_calls == []
+    # Repeat request hits cooldown immediately -> zero additional API calls
+    items2, ok2, model2, reason2, code2 = la.extract_with_gemini("Build a website quota 2")
+    assert not ok2 and code2 == "quota_exhausted" and len(ia_calls) == 1
+
+    # 3. 503 Service Unavailable -> controlled exponential backoff retry -> fallback after models.get check
+    reset_state()
+    class ServiceErr(RuntimeError):
+        status_code = 503
+
+    ia_calls, gc_calls, get_calls = install_fake_sdk(
+        lambda kw: (_ for _ in ()).throw(ServiceErr("503 Service temporarily unavailable"))
+        if kw["model"] == "primary-model"
+        else types.SimpleNamespace(output_text='{"items":[]}'),
+        gc_fn=lambda kw: (_ for _ in ()).throw(ServiceErr("503 Service temporarily unavailable")),
+    )
+    items, ok, model, reason, code = la.extract_with_gemini("Build a website 503")
+    assert ok and model == "fallback-model"
+    assert sleep_calls == [la._RETRY_BACKOFF_SECONDS]
+    assert get_calls == ["fallback-model"]
+
+    # 4. 404 Model Unavailable + inaccessible fallback skipped cleanly without generation calls
+    reset_state()
+    class NotFoundErr(RuntimeError):
+        status_code = 404
+
+    ia_calls, gc_calls, get_calls = install_fake_sdk(
+        lambda kw: (_ for _ in ()).throw(NotFoundErr("404 model_not_found")),
+        get_model_fn=lambda m: (_ for _ in ()).throw(NotFoundErr("404 model_not_found")),
+    )
+    items, ok, model, reason, code = la.extract_with_gemini("Build a website 404")
+    assert not ok and code == "model_unavailable"
+    assert len(ia_calls) == 1 and len(gc_calls) == 0 and get_calls == ["fallback-model"]
+
+    # 5. 400 Invalid Request -> zero retries, no secret leak
+    reset_state()
+    class BadReqErr(RuntimeError):
+        status_code = 400
+
+    ia_calls, gc_calls, get_calls = install_fake_sdk(
+        lambda kw: (_ for _ in ()).throw(
+            BadReqErr("400 invalid_request ?key=AIzaFakeSecretShouldNeverLeak12345")
+        )
+    )
+    items, ok, model, reason, code = la.extract_with_gemini("Build a website 400")
+    assert not ok and code == "invalid_request"
+    assert len(ia_calls) == 1 and not get_calls
+    assert "AIzaFakeSecret" not in (reason or "")
+
+    # 6. 401/403 Invalid API key -> stops immediately with zero secrets leaked in logs or response
+    reset_state()
+    caplog.clear()
+    class AuthErr(RuntimeError):
+        status_code = 403
+
+    ia_calls, gc_calls, get_calls = install_fake_sdk(
+        lambda kw: (_ for _ in ()).throw(
+            AuthErr("403 permission_denied for key=AIzaFakeSecretShouldNeverLeak12345")
+        )
+    )
+    res = analyze_request(AnalyzeRequest(request_text="Build a website", use_llm=True))
+    assert res.verification.analysis_mode == "hybrid_fallback"
+    assert res.verification.llm_succeeded is False
+    assert res.verification.fallback_code == "auth"
+    assert "AIzaFakeSecret" not in (res.verification.fallback_reason or "")
+    assert "AIzaFakeSecret" not in caplog.text
+    assert any(it.field == "project_type" and it.status == "confirmed" for it in res.review_items)
+    reset_state()
 
 
 def test_length_limits_consistent_on_health_and_schema():
@@ -829,6 +988,8 @@ def test_phase7_mock_llm_matrix(monkeypatch):
 
     for name, outcome, expected_mode, min_dropped in scenarios:
         la._response_cache.clear()
+        la._model_cooldowns.clear()
+        la._model_access_cache.clear()
 
         class FakeInteractions:
             def create(self, **kwargs):
@@ -1973,8 +2134,8 @@ def test_gemini_adapter_schema_fallback_3_6_flash_and_safe_diagnostics(monkeypat
     assert "$defs" not in schema_txt
     assert "$ref" not in schema_txt
     assert "anyOf" not in schema_txt
-    assert la.DEFAULT_GEMINI_MODEL == "gemini-3.8-flash"
-    assert la.DEFAULT_FALLBACK_MODEL == "gemini-3.6-flash"
+    assert la.DEFAULT_GEMINI_MODEL == "gemini-3.6-flash"
+    assert la.DEFAULT_FALLBACK_MODEL == "gemini-3.8-flash"
 
     # 2. Verify API key redaction in diagnostics + http_status extraction
     class FakeInternalError(Exception):
@@ -1983,8 +2144,9 @@ def test_gemini_adapter_schema_fallback_3_6_flash_and_safe_diagnostics(monkeypat
             self.message = "Internal error using key=AIzaSySecretFakeKey12345"
             super().__init__(self.message)
 
-    st, safe_msg = la._extract_safe_error_details(FakeInternalError())
+    st, api_code, safe_msg = la._extract_safe_error_details(FakeInternalError())
     assert st == 500
+    assert api_code == ""
     assert "AIzaSySecretFakeKey12345" not in safe_msg
     assert "[REDACTED]" in safe_msg
 
@@ -1998,13 +2160,15 @@ def test_gemini_adapter_schema_fallback_3_6_flash_and_safe_diagnostics(monkeypat
     )
     assert la._extract_response_text(steps_resp) == '{"items":[]}'
 
-    # 4. Verify 3.8-flash 500 -> generate_content recovery OR automatic gemini-3.6-flash fallback
+    # 4. Verify 3.6-flash 500 -> generate_content recovery OR automatic gemini-3.8-flash fallback
     monkeypatch.setattr(la, "_RETRY_BACKOFF_SECONDS", 0.0)
     monkeypatch.setenv("LLM_ENABLED", "true")
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
-    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.8-flash")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.6-flash")
     monkeypatch.delenv("GEMINI_FALLBACK_MODEL", raising=False)
     la._response_cache.clear()
+    la._model_cooldowns.clear()
+    la._model_access_cache.clear()
     la._omit_generation_config = False
 
     seen_models = []
@@ -2012,7 +2176,7 @@ def test_gemini_adapter_schema_fallback_3_6_flash_and_safe_diagnostics(monkeypat
     class FakeInteractions:
         def create(self, **kwargs):
             seen_models.append(kwargs["model"])
-            if kwargs["model"] == "gemini-3.8-flash":
+            if kwargs["model"] == "gemini-3.6-flash":
                 raise FakeInternalError()
             return types.SimpleNamespace(
                 output_text='{"items":[{"category":"deliverable","field":"pages_or_scope","status":"confirmed","quote":"5 pages","reason_code":"explicit"}]}'
@@ -2030,10 +2194,12 @@ def test_gemini_adapter_schema_fallback_3_6_flash_and_safe_diagnostics(monkeypat
     monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
 
     items, ok, used_model, reason, code = la.extract_with_gemini("Need 5 pages website")
-    assert ok and used_model == "gemini-3.6-flash"
+    assert ok and used_model == "gemini-3.8-flash"
     assert len(items) == 1 and items[0].quote == "5 pages"
-    assert "gemini-3.8-flash" in seen_models and "gemini-3.6-flash" in seen_models
+    assert "gemini-3.6-flash" in seen_models and "gemini-3.8-flash" in seen_models
     la._response_cache.clear()
+    la._model_cooldowns.clear()
+    la._model_access_cache.clear()
     la._omit_generation_config = False
 
 

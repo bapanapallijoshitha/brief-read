@@ -260,8 +260,12 @@ export type FallbackCode =
   | "disabled"
   | "timeout"
   | "rate_limited"
-  | "bad_json"
+  | "quota_exhausted"
+  | "service_unavailable"
+  | "invalid_request"
   | "auth"
+  | "model_unavailable"
+  | "bad_json"
   | "other";
 
 export interface VerificationStats {

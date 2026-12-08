@@ -302,6 +302,85 @@ async function run() {
       );
     }
 
+    // Mocked AI / Basic / Error state display verification (no live Gemini quota burned)
+    await page.emulateMedia({ forcedColors: "none" });
+    await page.getByTitle("Light theme").click().catch(() => {});
+    await page.route("**/health", async (route) => {
+      const resp = await route.fetch();
+      const body = await resp.json();
+      body.llm_configured = true;
+      body.llm_enabled = true;
+      await route.fulfill({ response: resp, json: body });
+    });
+    await page.reload({ waitUntil: "networkidle" });
+    const aiScenarioCases = [
+      {
+        code: "quota_exhausted",
+        banner: "Daily AI quota is exhausted",
+        label: "Basic mode (non-AI · AI unavailable)",
+      },
+      {
+        code: "service_unavailable",
+        banner: "Gemini AI provider is temporarily unavailable",
+        label: "Basic mode (non-AI · AI unavailable)",
+      },
+      {
+        code: "timeout",
+        banner: "AI request timed out",
+        label: "Basic mode (non-AI · AI unavailable)",
+      },
+      {
+        code: "auth",
+        banner: "AI authentication failed",
+        label: "Basic mode (non-AI · AI unavailable)",
+      },
+      {
+        code: null,
+        succeed: true,
+        banner: null,
+        label: "AI extraction on",
+      },
+    ];
+
+    for (const sc of aiScenarioCases) {
+      await page.route("**/api/analyze", async (route) => {
+        const post = route.request().postDataJSON();
+        const resp = await route.fetch();
+        const body = await resp.json();
+        if (post.use_llm) {
+          body.verification = {
+            ...body.verification,
+            llm_attempted: true,
+            llm_succeeded: Boolean(sc.succeed),
+            analysis_mode: sc.succeed ? "hybrid" : "hybrid_fallback",
+            model_name: "gemini-3.6-flash",
+            fallback_code: sc.succeed ? null : sc.code,
+            fallback_reason: sc.succeed ? null : `mocked ${sc.code}`,
+          };
+        }
+        await route.fulfill({ response: resp, json: body });
+      });
+
+      await page.locator("textarea").first().fill("Build a 5-page clinic website for $2,000 by 15 December.");
+      await page.getByRole("button", { name: /^Analyse message/i }).click();
+      await page.getByText(sc.label, { exact: false }).first().waitFor({ timeout: 5000 });
+      if (sc.banner) {
+        await page.locator(".notice-banner").getByText(sc.banner, { exact: false }).waitFor({ timeout: 5000 });
+      }
+      if (!sc.succeed) {
+        const headerText = await page.locator("header.top-header").innerText();
+        assert.ok(!headerText.includes("AI extraction on"), `Must not show AI success on ${sc.code}`);
+      }
+      await page.unroute("**/api/analyze");
+    }
+
+    // Explicit Basic mode checkbox -> shows Basic mode (non-AI)
+    await page.getByLabel("Do not send to AI").check();
+    await page.getByRole("button", { name: /^Analyse message/i }).click();
+    await page.getByText("Basic mode (non-AI)", { exact: true }).first().waitFor({ timeout: 5000 });
+    await page.getByLabel("Do not send to AI").uncheck();
+    await page.unroute("**/health");
+
     // Tour stays dismissed across reload
     await page.reload({ waitUntil: "networkidle" });
     assert.equal(await page.getByRole("dialog").count(), 0, "Tour must not reappear after dismissal");
