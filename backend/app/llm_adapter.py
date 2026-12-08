@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_FALLBACK_MODEL = "gemini-3.6-flash"
 PROMPT_VERSION = "v3"
-REQUEST_TIMEOUT_SECONDS = 15.0
+REQUEST_TIMEOUT_SECONDS = 10.0
 _RETRY_BACKOFF_SECONDS = 0.35
 
 # Remember across the process if the configured endpoint/model rejects generation_config
@@ -225,16 +225,16 @@ def _classify_error(exc: Exception) -> Tuple[FallbackCode, bool, str]:
         return "auth", False, "auth: AI authentication failed; using rule engine."
 
     if http_status == 404 or "notfound" in name:
-        return "other", False, f"other: Model not found/unavailable ({type(exc).__name__}); using rule engine."
+        return "other", False, f"other: Model not found/unavailable ({type(exc).__name__}: {clean_msg[:120]}); using rule engine."
 
     if (
         (http_status is not None and 500 <= http_status < 600)
         or "servererror" in name
         or any(k in msg for k in ("500", "502", "503", "unavailable", "internal", "connection"))
     ):
-        return "other", True, f"other: Transient AI service error ({type(exc).__name__}); using rule engine."
+        return "other", True, f"other: Transient AI service error ({type(exc).__name__}: {clean_msg[:120]}); using rule engine."
 
-    return "other", False, f"other: AI call failed ({type(exc).__name__}); using rule engine."
+    return "other", False, f"other: AI call failed ({type(exc).__name__}: {clean_msg[:120]}); using rule engine."
 
 
 def _try_generate_content_fallback(
@@ -242,7 +242,7 @@ def _try_generate_content_fallback(
     model_name: str,
     prompt: str,
 ) -> Optional[List[LLMExtractedItem]]:
-    """Fallback to standard client.models.generate_content if Interactions API fails on schema/server error."""
+    """Fallback to standard client.models.generate_content if Interactions API fails on schema/server error/timeout."""
     models_api = getattr(client, "models", None)
     if models_api is None or not hasattr(models_api, "generate_content"):
         return None
@@ -252,7 +252,8 @@ def _try_generate_content_fallback(
         cfg = types.GenerateContentConfig(
             system_instruction=_SYSTEM_INSTRUCTION,
             response_mime_type="application/json",
-            response_schema=LLMStrictEnvelope,
+            response_json_schema=_EXTRACTION_RESPONSE_SCHEMA,
+            temperature=0.0,
             http_options=types.HttpOptions(timeout=int(REQUEST_TIMEOUT_SECONDS * 1000)),
         )
         resp = models_api.generate_content(model=model_name, contents=prompt, config=cfg)
@@ -351,14 +352,15 @@ def _invoke_single_model(
                 type(exc).__name__,
                 clean_msg,
             )
-            # If server/schema error occurred on Interactions API, try generate_content before giving up
-            if code == "other" and (http_status is None or http_status >= 500 or http_status == 400):
-                gc_items = _try_generate_content_fallback(client, model_name, prompt)
-                if gc_items is not None:
-                    return gc_items, "other", ""
             if not transient or attempt == 1:
                 break
             time.sleep(_RETRY_BACKOFF_SECONDS)
+
+    # Once Interactions attempts exhaust (not on auth or rate_limited), try models.generate_content cleanly
+    if last_code not in ("auth", "rate_limited"):
+        gc_items = _try_generate_content_fallback(client, model_name, prompt)
+        if gc_items is not None:
+            return gc_items, "other", ""
 
     return None, last_code, last_reason
 
@@ -419,6 +421,11 @@ def extract_with_gemini(
         )
 
     client = genai.Client(api_key=api_key)
+    # Disable the SDK's hidden 5x internal RetryConfig so our bounded retry/fallback completes fast
+    interactions_obj = getattr(client, "interactions", None)
+    sdk_cfg = getattr(interactions_obj, "sdk_configuration", None)
+    if sdk_cfg is not None and hasattr(sdk_cfg, "retry_config"):
+        sdk_cfg.retry_config = None
     prompt = _build_prompt(request_text, reply_text, replies_list)
 
     items, code, reason = _invoke_single_model(client, model_name, prompt)
