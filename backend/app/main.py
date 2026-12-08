@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from .analyzer import analyze_request, recompute_from_edits
 from .scope_checker import run_scope_check
 from .schemas import (
@@ -174,8 +174,25 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
     )
 
 
+def _resolve_frontend_dist() -> Path | None:
+    """Locate built Vite frontend directory for single-service deployment."""
+    env_dir = os.getenv("FRONTEND_DIST_DIR", "").strip()
+    candidates = []
+    if env_dir:
+        candidates.append(Path(env_dir))
+    backend_dir = Path(__file__).resolve().parent.parent
+    candidates.extend([backend_dir / "static", backend_dir.parent / "frontend" / "dist"])
+    for cand in candidates:
+        if cand.is_dir() and (cand / "index.html").is_file():
+            return cand.resolve()
+    return None
+
+
 @app.get("/")
-def root() -> Dict[str, object]:
+def root():
+    dist_dir = _resolve_frontend_dist()
+    if dist_dir is not None:
+        return FileResponse(dist_dir / "index.html")
     return {
         "service": "briefready-api",
         "status": "ok",
@@ -222,6 +239,24 @@ def analyze_endpoint(payload: AnalyzeRequest, request: Request) -> AnalyzeRespon
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@app.get("/{full_path:path}", include_in_schema=False)
+def spa_fallback(full_path: str):
+    """Serve static files or React index.html for client-side routes without shadowing API 404s."""
+    if full_path == "api" or full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="API endpoint not found.")
+    dist_dir = _resolve_frontend_dist()
+    if dist_dir is None:
+        raise HTTPException(status_code=404, detail="Frontend build directory not found.")
+    target = (dist_dir / full_path).resolve()
+    try:
+        is_safe = target.is_relative_to(dist_dir)
+    except ValueError:
+        is_safe = False
+    if full_path and is_safe and target.is_file():
+        return FileResponse(target)
+    return FileResponse(dist_dir / "index.html")
+
+
 @app.post("/api/recompute", response_model=AnalyzeResponse)
 def recompute_endpoint(payload: RecomputeRequest, request: Request) -> AnalyzeResponse:
     _check_rate_limit(request)
@@ -238,6 +273,24 @@ def recompute_endpoint(payload: RecomputeRequest, request: Request) -> AnalyzeRe
         return res
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def spa_fallback(full_path: str):
+    """Serve static files or React index.html for client-side routes without shadowing API 404s."""
+    if full_path == "api" or full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="API endpoint not found.")
+    dist_dir = _resolve_frontend_dist()
+    if dist_dir is None:
+        raise HTTPException(status_code=404, detail="Frontend build directory not found.")
+    target = (dist_dir / full_path).resolve()
+    try:
+        is_safe = target.is_relative_to(dist_dir)
+    except ValueError:
+        is_safe = False
+    if full_path and is_safe and target.is_file():
+        return FileResponse(target)
+    return FileResponse(dist_dir / "index.html")
 
 
 @app.post("/api/v1/scope-check", response_model=ScopeCheckResponse)
@@ -260,3 +313,21 @@ def scope_check_endpoint(payload: ScopeCheckRequest, request: Request) -> ScopeC
         return res
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def spa_fallback(full_path: str):
+    """Serve static files or React index.html for client-side routes without shadowing API 404s."""
+    if full_path == "api" or full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="API endpoint not found.")
+    dist_dir = _resolve_frontend_dist()
+    if dist_dir is None:
+        raise HTTPException(status_code=404, detail="Frontend build directory not found.")
+    target = (dist_dir / full_path).resolve()
+    try:
+        is_safe = target.is_relative_to(dist_dir)
+    except ValueError:
+        is_safe = False
+    if full_path and is_safe and target.is_file():
+        return FileResponse(target)
+    return FileResponse(dist_dir / "index.html")

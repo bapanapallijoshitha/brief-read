@@ -124,10 +124,13 @@ See [`docs/TEST_RESULTS.md`](docs/TEST_RESULTS.md) for the latest per-field prec
 
 ---
 
-## Deployment
+## Deployment (Single-Service Free Tier on Render)
 
-- **Backend (Render)**: Configured via [`render.yaml`](render.yaml) (`uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers`, `TRUST_PROXY=true`, health check `/health`). Set `GEMINI_API_KEY` (optional) and `ALLOWED_ORIGINS` (your Vercel URL) in Render environment variables.
-- **Frontend (Vercel)**: Root directory `frontend`, build command `npm run build`, output directory `dist`, SPA rewrite in [`frontend/vercel.json`](frontend/vercel.json). Set `VITE_API_BASE_URL` to your Render service URL.
+BriefReady deploys as a **single Render Free Web Service** using the root [`Dockerfile`](Dockerfile) and [`render.yaml`](render.yaml):
+
+1. Stage 1 (`node:22-slim`) installs frontend dependencies and builds the React + Vite app with `VITE_API_BASE_URL=""` (same-origin `/api/*` and `/health` calls).
+2. Stage 2 (`python:3.12-slim`) installs `backend/requirements.txt`, copies the built SPA into `/app/backend/static`, and starts FastAPI (`uvicorn app.main:app --app-dir /app/backend --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers`), serving both the UI and API from one Render URL with SPA refresh fallback.
+3. **Gemini API Setup in Render Dashboard:** In your Render service → **Environment**, add secret `GEMINI_API_KEY` (leave out of Git). Supported models in [`backend/app/llm_adapter.py`](backend/app/llm_adapter.py) are `GEMINI_MODEL=gemini-3.8-flash` (default) and optional `GEMINI_FALLBACK_MODEL=gemini-2.5-flash`. Wait-free offline rules-only fallback still works if `GEMINI_API_KEY` is omitted.
 
 ---
 

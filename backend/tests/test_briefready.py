@@ -1927,3 +1927,39 @@ def test_master_upgrade_traceability_risk_questions_quality_and_scope():
     assert len(sc_exp.json()["clarification_questions"]) > 0
 
 
+def test_single_service_spa_serving_and_api_404(tmp_path, monkeypatch):
+    dist = tmp_path / "static"
+    assets = dist / "assets"
+    assets.mkdir(parents=True)
+    (dist / "index.html").write_text("<!doctype html><html><body><div id='root'>BriefReady</div></body></html>", encoding="utf-8")
+    (assets / "app.js").write_text("console.log('ok');", encoding="utf-8")
+    (dist / "favicon.ico").write_text("ico", encoding="utf-8")
+
+    monkeypatch.setenv("FRONTEND_DIST_DIR", str(dist))
+
+    # 1. Root serves React index.html
+    r_root = client.get("/")
+    assert r_root.status_code == 200
+    assert "BriefReady" in r_root.text
+
+    # 2. Static asset serves directly
+    r_asset = client.get("/assets/app.js")
+    assert r_asset.status_code == 200
+    assert "console.log" in r_asset.text
+
+    # 3. Client-side route refresh falls back cleanly to index.html (no 404)
+    r_spa = client.get("/projects/dashboard")
+    assert r_spa.status_code == 200
+    assert "BriefReady" in r_spa.text
+
+    # 4. Unknown API path stays 404 JSON (never returns index.html)
+    r_api_404 = client.get("/api/does-not-exist")
+    assert r_api_404.status_code == 404
+
+    # 5. Health endpoint remains intact
+    r_health = client.get("/health")
+    assert r_health.status_code == 200
+    assert r_health.json()["status"] == "ok"
+
+
+
