@@ -3641,7 +3641,7 @@ export default function App() {
       </main>
 
       {/* Mobile Sticky Bottom Action Bar (1 Primary Action) */}
-      <div className="mobile-bottom-bar no-print" aria-label="Mobile quick action">
+      <div className="mobile-bottom-bar no-print" role="region" aria-label="Mobile quick action">
         {!analysis || mobileSegment === "input" ? (
           <>
             <span style={{ fontSize: "var(--fs-12)", color: "var(--text-secondary)" }}>

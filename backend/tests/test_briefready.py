@@ -2585,6 +2585,25 @@ def test_backend_info_logging_and_provider_telemetry(monkeypatch, caplog):
     reset_ai_state()
 
 
+def test_security_headers_and_single_spa_fallback_route():
+    from app.main import app
+
+    spa_routes = [r for r in app.routes if getattr(r, "path", None) == "/{full_path:path}"]
+    assert len(spa_routes) == 1
+
+    r_health = client.get("/health")
+    assert r_health.status_code == 200
+    assert r_health.headers.get("x-content-type-options") == "nosniff"
+    assert r_health.headers.get("x-frame-options") == "DENY"
+    assert r_health.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+    assert "camera=()" in (r_health.headers.get("permissions-policy") or "")
+    assert "frame-ancestors 'none'" in (r_health.headers.get("content-security-policy") or "")
+
+    r_docs = client.get("/docs")
+    assert r_docs.status_code == 200
+    assert r_docs.headers.get("content-security-policy") is None
+
+
 
 
 

@@ -102,7 +102,7 @@ export function CopyButton({
       <button
         type="button"
         className={`ui-btn ui-btn-${variant} ui-btn-${size} copy-btn ${className}`.trim()}
-        aria-label={ariaLabel}
+        aria-label={ariaLabel || (status === "copied" ? `${label} — Copied` : label)}
         data-copied={status === "copied" ? "" : undefined}
         data-failed={status === "failed" ? "" : undefined}
         onClick={handleCopy}

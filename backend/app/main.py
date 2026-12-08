@@ -86,6 +86,15 @@ async def request_id_and_metrics_middleware(request: Request, call_next):
         REQUEST_ID_CTX.reset(ctx_token)
     elapsed_ms = int((time.monotonic() - started) * 1000)
     response.headers["X-Request-ID"] = request_id
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if not request.url.path.startswith(("/docs", "/redoc", "/openapi.json")):
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
+        )
     logger.info(
         "http_request request_id=%s method=%s path=%s status=%d latency_ms=%d",
         request_id,
@@ -290,24 +299,6 @@ def analyze_endpoint(payload: AnalyzeRequest, request: Request) -> AnalyzeRespon
         raise
 
 
-@app.get("/{full_path:path}", include_in_schema=False)
-def spa_fallback(full_path: str):
-    """Serve static files or React index.html for client-side routes without shadowing API 404s."""
-    if full_path == "api" or full_path.startswith("api/"):
-        raise HTTPException(status_code=404, detail="API endpoint not found.")
-    dist_dir = _resolve_frontend_dist()
-    if dist_dir is None:
-        raise HTTPException(status_code=404, detail="Frontend build directory not found.")
-    target = (dist_dir / full_path).resolve()
-    try:
-        is_safe = target.is_relative_to(dist_dir)
-    except ValueError:
-        is_safe = False
-    if full_path and is_safe and target.is_file():
-        return FileResponse(target)
-    return FileResponse(dist_dir / "index.html")
-
-
 @app.post("/api/recompute", response_model=AnalyzeResponse)
 def recompute_endpoint(payload: RecomputeRequest, request: Request) -> AnalyzeResponse:
     _check_rate_limit(request)
@@ -324,24 +315,6 @@ def recompute_endpoint(payload: RecomputeRequest, request: Request) -> AnalyzeRe
         return res
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.get("/{full_path:path}", include_in_schema=False)
-def spa_fallback(full_path: str):
-    """Serve static files or React index.html for client-side routes without shadowing API 404s."""
-    if full_path == "api" or full_path.startswith("api/"):
-        raise HTTPException(status_code=404, detail="API endpoint not found.")
-    dist_dir = _resolve_frontend_dist()
-    if dist_dir is None:
-        raise HTTPException(status_code=404, detail="Frontend build directory not found.")
-    target = (dist_dir / full_path).resolve()
-    try:
-        is_safe = target.is_relative_to(dist_dir)
-    except ValueError:
-        is_safe = False
-    if full_path and is_safe and target.is_file():
-        return FileResponse(target)
-    return FileResponse(dist_dir / "index.html")
 
 
 @app.post("/api/v1/scope-check", response_model=ScopeCheckResponse)
