@@ -969,6 +969,7 @@ def test_phase7_mock_llm_matrix(monkeypatch):
     import app.llm_adapter as la
 
     monkeypatch.setattr(la, "_RETRY_BACKOFF_SECONDS", 0.0)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.setenv("LLM_ENABLED", "true")
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
     monkeypatch.setenv("GEMINI_MODEL", "mock-model")
@@ -2210,6 +2211,232 @@ def test_quote_verifier_rejects_currency_substring_slice():
     assert verify_quote("500", msg) is None
     span = verify_quote("$3,500", msg)
     assert span is not None and span.text == "$3,500"
+
+
+def test_groq_primary_gemini_secondary_and_basic_fallback(monkeypatch, caplog):
+    import sys
+    import types
+    import httpx
+    from app import llm_adapter as la
+
+    sleep_calls = []
+    monkeypatch.setattr(la.time, "sleep", lambda s: sleep_calls.append(s))
+
+    def reset_ai_state():
+        la._response_cache.clear()
+        la._model_cooldowns.clear()
+        la._model_access_cache.clear()
+        la._omit_generation_config = False
+        la._omit_groq_reasoning_effort.clear()
+        la._omit_groq_strict_schema.clear()
+        sleep_calls.clear()
+
+    class FakeHttpResp:
+        def __init__(self, status_code, body, headers=None):
+            self.status_code = status_code
+            self._body = body
+            self.headers = headers or {}
+            self.text = str(body)
+
+        def json(self):
+            return self._body
+
+    def install_mocks(groq_handler, gemini_handler=None):
+        groq_calls = []
+        gemini_calls = []
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            groq_calls.append({"url": url, "headers": headers, "json": json, "timeout": timeout})
+            return groq_handler(json)
+
+        monkeypatch.setattr(httpx, "post", fake_post)
+
+        class FakeInteractions:
+            def create(self, **kwargs):
+                gemini_calls.append(kwargs)
+                if gemini_handler is None:
+                    raise RuntimeError("Unexpected Gemini call")
+                return gemini_handler(kwargs)
+
+        class FakeClient:
+            def __init__(self, api_key=None):
+                self.interactions = FakeInteractions()
+
+        fake_genai = types.ModuleType("google.genai")
+        fake_genai.Client = FakeClient
+        fake_google = types.ModuleType("google")
+        fake_google.genai = fake_genai
+        monkeypatch.setitem(sys.modules, "google", fake_google)
+        monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
+        return groq_calls, gemini_calls
+
+    # 1. /health reflects Groq-only, Gemini-only, and missing keys cleanly without leaking secrets
+    monkeypatch.setenv("LLM_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_fakeSecretGroqKey123456")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    h_groq = client.get("/health").json()
+    assert h_groq["llm_configured"] is True
+    assert h_groq["providers"]["primary"] == "groq"
+    assert h_groq["providers"]["secondary"] == "gemini"
+    assert h_groq["providers"]["groq_configured"] is True
+    assert h_groq["providers"]["gemini_configured"] is False
+
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    h_none = client.get("/health").json()
+    assert h_none["llm_configured"] is False
+
+    # 2. Successful Groq primary response (openai/gpt-oss-20b) -> Gemini is NOT called
+    reset_ai_state()
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_fakeSecretGroqKey123456")
+    monkeypatch.setenv("GROQ_MODEL", "openai/gpt-oss-20b")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaFakeSecretGeminiKey12345")
+    groq_calls, gemini_calls = install_mocks(
+        lambda payload: FakeHttpResp(
+            200,
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"items":[{"category":"deliverable","field":"pages_or_scope","status":"confirmed","quote":"5 pages","reason_code":"explicit","cue_word":null}]}'
+                        }
+                    }
+                ]
+            },
+        ),
+        lambda kw: types.SimpleNamespace(output_text='{"items":[]}'),
+    )
+    res_groq = client.post(
+        "/api/analyze",
+        json={"request_text": "Build a 5 pages salon website by 12 May.", "use_llm": True},
+    ).json()
+    assert res_groq["verification"]["analysis_mode"] == "hybrid"
+    assert res_groq["verification"]["llm_succeeded"] is True
+    assert res_groq["verification"]["provider"] == "groq"
+    assert res_groq["verification"]["model_name"] == "openai/gpt-oss-20b"
+    assert res_groq["verification"]["fallback_used"] is False
+    assert res_groq["verification"]["attempted_providers"] == ["groq"]
+    assert res_groq["evidence"]["provider"] == "groq"
+    assert len(groq_calls) == 1 and len(gemini_calls) == 0
+    sent_payload = groq_calls[0]["json"]
+    assert sent_payload["model"] == "openai/gpt-oss-20b"
+    assert sent_payload["reasoning_effort"] == "low"
+    assert sent_payload["response_format"]["type"] == "json_schema"
+    assert sent_payload["response_format"]["json_schema"]["strict"] is True
+
+    # 3. Groq json_schema rejected with 400 -> json_object fallback succeeds and validates via Pydantic
+    reset_ai_state()
+    groq_calls, gemini_calls = install_mocks(
+        lambda payload: (
+            FakeHttpResp(400, {"error": {"code": "invalid_request", "message": "json_schema strict is not supported"}})
+            if payload["response_format"]["type"] == "json_schema"
+            else FakeHttpResp(
+                200,
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": '{"items":[{"category":"budget","field":"budget","status":"confirmed","quote":"$3,500","reason_code":"explicit"}]}'
+                            }
+                        }
+                    ]
+                },
+            )
+        )
+    )
+    items, ok, used_model, reason, code = la.extract_with_groq("Budget is $3,500 for 5 pages.")
+    assert ok and used_model == "openai/gpt-oss-20b" and len(items) == 1
+    assert len(groq_calls) == 2
+    assert groq_calls[1]["json"]["response_format"] == {"type": "json_object"}
+
+    # 4. Groq invalid JSON rejected -> bad_json (prevents malformed data from reaching frontend)
+    reset_ai_state()
+    groq_calls, gemini_calls = install_mocks(
+        lambda payload: FakeHttpResp(200, {"choices": [{"message": {"content": '{"items":[{"field":"bad_unknown"}]}'}}]}),
+        lambda kw: (_ for _ in ()).throw(RuntimeError("503 Gemini down")),
+    )
+    items_bad, ok_bad, _, _, code_bad = la.extract_with_groq("Need a website invalid json")
+    assert not ok_bad and code_bad == "bad_json" and items_bad == []
+
+    # 5. Groq 401 authentication failure -> zero Groq retries, secret never leaked, Gemini fallback succeeds
+    reset_ai_state()
+    caplog.clear()
+    groq_calls, gemini_calls = install_mocks(
+        lambda payload: FakeHttpResp(
+            401,
+            {"error": {"code": "invalid_api_key", "message": "Invalid key gsk_fakeSecretGroqKey12345"}},
+        ),
+        lambda kw: types.SimpleNamespace(
+            output_text='{"items":[{"category":"date","field":"deadline","status":"confirmed","quote":"12 May","reason_code":"explicit"}]}'
+        ),
+    )
+    res_gem = client.post(
+        "/api/analyze",
+        json={"request_text": "Need a 5 pages website due by 12 May.", "use_llm": True},
+    ).json()
+    assert len(groq_calls) == 1 and len(gemini_calls) == 1
+    assert res_gem["verification"]["provider"] == "gemini"
+    assert res_gem["verification"]["fallback_used"] is True
+    assert res_gem["verification"]["attempted_providers"] == ["groq", "gemini"]
+    assert res_gem["verification"]["analysis_mode"] == "hybrid"
+    assert "gsk_fakeSecret" not in caplog.text
+    assert "gsk_fakeSecret" not in (res_gem["verification"]["fallback_reason"] or "")
+
+    # 6. Groq daily quota 429 -> zero retries, cooldown skips repeat call on second request -> Gemini fallback
+    reset_ai_state()
+    groq_calls, gemini_calls = install_mocks(
+        lambda payload: FakeHttpResp(
+            429,
+            {"error": {"code": "quota_exceeded", "message": "You exceeded your current quota per day limit"}},
+        ),
+        lambda kw: types.SimpleNamespace(output_text='{"items":[]}'),
+    )
+    items_q1, ok_q1, _, _, code_q1 = la.extract_with_groq("Quota request 1")
+    assert not ok_q1 and code_q1 == "quota_exhausted" and len(groq_calls) == 1 and sleep_calls == []
+    items_q2, ok_q2, _, _, code_q2 = la.extract_with_groq("Quota request 2")
+    assert not ok_q2 and code_q2 == "quota_exhausted" and len(groq_calls) == 1
+
+    # 7. Groq timeout -> falls back to Gemini cleanly
+    reset_ai_state()
+    groq_calls, gemini_calls = install_mocks(
+        lambda payload: (_ for _ in ()).throw(httpx.ReadTimeout("Groq read timed out")),
+        lambda kw: types.SimpleNamespace(output_text='{"items":[]}'),
+    )
+    res_to = analyze_request(AnalyzeRequest(request_text="Build a website", use_llm=True))
+    assert len(groq_calls) == 1 and len(gemini_calls) == 1
+    assert res_to.verification.provider == "gemini"
+    assert res_to.verification.fallback_used is True
+
+    # 8. Groq 503 + Gemini 503 -> retries boundedly and falls back to Basic mode cleanly
+    reset_ai_state()
+    groq_calls, gemini_calls = install_mocks(
+        lambda payload: FakeHttpResp(503, {"error": {"code": "service_unavailable", "message": "Groq overloaded"}}),
+        lambda kw: (_ for _ in ()).throw(RuntimeError("503 Gemini unavailable")),
+    )
+    res_basic = client.post(
+        "/api/analyze",
+        json={"request_text": "Need a 5 pages website for local bakery.", "use_llm": True},
+    ).json()
+    assert res_basic["verification"]["analysis_mode"] == "hybrid_fallback"
+    assert res_basic["verification"]["llm_succeeded"] is False
+    assert res_basic["verification"]["provider"] == "basic"
+    assert res_basic["verification"]["fallback_used"] is True
+    assert res_basic["verification"]["attempted_providers"] == ["groq", "gemini"]
+    assert res_basic["verification"]["fallback_code"] == "service_unavailable"
+    assert res_basic["evidence"]["provider"] == "basic"
+    assert any(it["field"] == "pages_or_scope" and it["status"] == "confirmed" for it in res_basic["review_items"])
+
+    # 9. Missing both API keys -> zero HTTP/SDK calls -> Basic mode cleanly
+    reset_ai_state()
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    groq_calls, gemini_calls = install_mocks(lambda payload: None, lambda kw: None)
+    res_nokey = analyze_request(AnalyzeRequest(request_text="Build a modern website", use_llm=True))
+    assert len(groq_calls) == 0 and len(gemini_calls) == 0
+    assert res_nokey.verification.provider == "basic"
+    assert res_nokey.verification.analysis_mode == "hybrid_fallback"
+    assert res_nokey.verification.fallback_code == "no_key"
+    assert res_nokey.verification.attempted_providers == []
+    reset_ai_state()
 
 
 

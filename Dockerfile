@@ -22,6 +22,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     FRONTEND_DIST_DIR=/app/backend/static \
     TRUST_PROXY=true \
     LLM_ENABLED=true \
+    GROQ_MODEL=openai/gpt-oss-20b \
     GEMINI_MODEL=gemini-3.6-flash \
     GEMINI_FALLBACK_MODEL=gemini-3.8-flash
 

@@ -69,6 +69,7 @@ QuoteSource = Literal["request", "reply", "reply_1", "reply_2", "reply_3"]
 DetectedBy = Literal["rules", "llm", "both", "user"]
 ChangeType = Literal["new", "resolved", "clarified", "updated", "unchanged"]
 AnalysisMode = Literal["hybrid", "rules_only", "hybrid_fallback"]
+ProviderName = Literal["groq", "gemini", "basic"]
 FallbackCode = Literal[
     "no_key",
     "disabled",
@@ -281,7 +282,10 @@ class VerificationStats(BaseModel):
     llm_dropped_unverified: int = 0
     dropped_quotes: List[str] = Field(default_factory=list)
     analysis_mode: AnalysisMode = "rules_only"
+    provider: ProviderName = "basic"
     model_name: Optional[str] = None
+    fallback_used: bool = False
+    attempted_providers: List[str] = Field(default_factory=list)
     fallback_code: Optional[FallbackCode] = None
     fallback_reason: Optional[str] = None
 
@@ -292,6 +296,7 @@ class EvidenceSummary(BaseModel):
     both: int = 0
     discarded_unverified: int = 0
     disagreements: int = 0
+    provider: ProviderName = "basic"
     model_name: Optional[str] = None
     prompt_version: str = "v3"
     latency_ms: int = 0

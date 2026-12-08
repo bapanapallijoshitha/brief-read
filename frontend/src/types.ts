@@ -20,12 +20,15 @@ export type ReasonCode =
 export type ConfidenceLevel = "high" | "medium" | "check";
 export type ItemSource = "rules" | "model" | "both" | "user";
 
+export type ProviderName = "groq" | "gemini" | "basic";
+
 export interface EvidenceSummary {
   rules_only: number;
   model_only: number;
   both: number;
   discarded_unverified: number;
   disagreements: number;
+  provider?: ProviderName;
   model_name: string | null;
   prompt_version: string;
   latency_ms: number;
@@ -276,7 +279,10 @@ export interface VerificationStats {
   llm_dropped_unverified: number;
   dropped_quotes: string[];
   analysis_mode: "hybrid" | "rules_only" | "hybrid_fallback";
+  provider?: ProviderName;
   model_name: string | null;
+  fallback_used?: boolean;
+  attempted_providers?: string[];
   fallback_code: FallbackCode | null;
   fallback_reason: string | null;
 }

@@ -205,11 +205,20 @@ def root():
 @app.get("/health")
 def health(request: Request) -> Dict[str, object]:
     llm_enabled = os.getenv("LLM_ENABLED", "true").lower() not in ("0", "false", "no")
+    groq_configured = bool(os.getenv("GROQ_API_KEY", "").strip())
+    gemini_configured = bool(os.getenv("GEMINI_API_KEY", "").strip())
     return {
         "status": "ok",
         "service": "briefready-api",
-        "llm_configured": bool(llm_enabled and os.getenv("GEMINI_API_KEY", "").strip()),
+        "llm_configured": bool(llm_enabled and (groq_configured or gemini_configured)),
         "llm_enabled": llm_enabled,
+        "providers": {
+            "primary": "groq",
+            "secondary": "gemini",
+            "fallback": "basic",
+            "groq_configured": groq_configured,
+            "gemini_configured": gemini_configured,
+        },
         "storage": "none",
         "max_request_length": MAX_REQUEST_LENGTH,
         "max_reply_length": MAX_REPLY_LENGTH,
@@ -225,12 +234,13 @@ def analyze_endpoint(payload: AnalyzeRequest, request: Request) -> AnalyzeRespon
         res = analyze_request(payload)
         res.request_id = rid
         logger.info(
-            "analyze_metrics request_id=%s items=%d conflicts=%d red_flags=%d mode=%s latency_ms=%d fallback=%s",
+            "analyze_metrics request_id=%s items=%d conflicts=%d red_flags=%d mode=%s provider=%s latency_ms=%d fallback=%s",
             rid,
             len(res.review_items),
             len(res.conflicts),
             len(res.red_flags),
             res.verification.analysis_mode,
+            res.verification.provider,
             res.evidence.latency_ms,
             res.verification.fallback_code or "none",
         )

@@ -12,17 +12,22 @@ from .schemas import FallbackCode, LLMExtractedItem, LLMExtractionEnvelope, LLMS
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_TIMEOUT_SECONDS = 12.0
+
 DEFAULT_GEMINI_MODEL = "gemini-3.6-flash"
 DEFAULT_FALLBACK_MODEL = "gemini-3.8-flash"
 PROMPT_VERSION = "v3"
 
 # Timeout & budget policy:
-# - generate_content requires >= 10s (10,000 ms) minimum server deadline (X-Server-Timeout >= 10)
-# - 15s per request gives Gemini Flash enough time for structured JSON without blocking Render/UI (65s frontend cap)
+# - Groq (primary) uses 12s HTTP connect+read timeout so failure leaves ample budget for Gemini
+# - Gemini generate_content requires >= 10s (10,000 ms) minimum server deadline (X-Server-Timeout >= 10)
+# - 15s per Gemini request + 45s total budget across providers fits comfortably under frontend 65s limit
 MIN_GENERATE_CONTENT_TIMEOUT_SECONDS = 10.0
 REQUEST_TIMEOUT_SECONDS = 15.0
 GENERATE_CONTENT_TIMEOUT_SECONDS = 15.0
-TOTAL_LLM_BUDGET_SECONDS = 42.0
+TOTAL_LLM_BUDGET_SECONDS = 45.0
 
 _RETRY_BACKOFF_SECONDS = 1.0
 _MAX_RETRY_BACKOFF_SECONDS = 4.0
@@ -33,14 +38,16 @@ _SERVICE_UNAVAILABLE_COOLDOWN_SECONDS = 30.0
 _MODEL_UNAVAILABLE_COOLDOWN_SECONDS = 1800.0
 _ACCESS_CHECK_CACHE_TTL_SECONDS = 1800.0
 
-# Remember across the process if the configured endpoint/model rejects generation_config
+# Remember across the process if configured endpoints/models reject optional parameters
 _omit_generation_config = False
+_omit_groq_reasoning_effort: Dict[str, bool] = {}
+_omit_groq_strict_schema: Dict[str, bool] = {}
 
-# Bounded in-memory response cache keyed by SHA-256 of (PROMPT_VERSION, model, normalized inputs)
+# Bounded in-memory response cache keyed by SHA-256 of (provider, PROMPT_VERSION, model, normalized inputs)
 _MAX_CACHE_ENTRIES = 128
 _response_cache: Dict[str, Tuple[List[LLMExtractedItem], str]] = {}
 
-# Per-(key_fingerprint, model_name) health cooldowns and model accessibility lookup cache
+# Per-(provider:key_fingerprint, model_name) health cooldowns and model accessibility lookup cache
 _model_cooldowns: Dict[Tuple[str, str], Tuple[float, FallbackCode, str]] = {}
 _model_access_cache: Dict[Tuple[str, str], Tuple[float, bool, Optional[FallbackCode], str]] = {}
 
@@ -48,7 +55,7 @@ _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"(?:\+?\d[\d\s().-]{7,}\d)")
 _API_KEY_LEAK_RE = re.compile(
-    r"(AIza[0-9A-Za-z_-]{10,}|([?&]key=)[^&\s]+|(?i:bearer\s+)[A-Za-z0-9._-]+|(?i:x-goog-api-key[\"']?\s*[:=]\s*[\"']?)[^\"'\s,}]+)"
+    r"(AIza[0-9A-Za-z_-]{10,}|gsk_[0-9A-Za-z_-]{10,}|([?&]key=)[^&\s]+|(?i:bearer\s+)[A-Za-z0-9._-]+|(?i:(?:x-goog-api-key|authorization)[\"']?\s*[:=]\s*[\"']?)[^\"'\s,}]+)"
 )
 _RETRY_DELAY_RE = re.compile(r"retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*s", re.IGNORECASE)
 
@@ -90,6 +97,57 @@ _EXTRACTION_RESPONSE_SCHEMA: Dict[str, Any] = {
 }
 
 
+_GROQ_STRICT_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "category": {
+                        "type": "string",
+                        "enum": ["deliverable", "feature", "constraint", "date", "responsibility", "budget", "context"],
+                    },
+                    "field": {
+                        "type": "string",
+                        "enum": [
+                            "project_type", "pages_or_scope", "features", "platform_or_stack",
+                            "hosting_or_deployment", "visual_style", "deadline", "budget",
+                            "content_owner", "revisions", "definition_of_done", "target_audience",
+                            "integrations", "about_client",
+                        ],
+                    },
+                    "status": {"type": "string", "enum": ["confirmed", "unclear"]},
+                    "quote": {"type": "string"},
+                    "reason_code": {
+                        "type": "string",
+                        "enum": ["explicit", "vague_term", "hedged", "negated", "missing_value", "reference_only"],
+                    },
+                    "cue_word": {
+                        "anyOf": [{"type": "string"}, {"type": "null"}],
+                    },
+                },
+                "required": ["category", "field", "status", "quote", "reason_code", "cue_word"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["items"],
+    "additionalProperties": False,
+}
+
+
+class _HTTPProviderError(RuntimeError):
+    """Sanitized HTTP status wrapper for Groq REST API error classification."""
+
+    def __init__(self, status_code: int, message: str, error_code: str = ""):
+        self.status_code = status_code
+        self.message = message
+        self.status = error_code
+        super().__init__(message)
+
+
 def redact_pii_for_llm(text: str) -> str:
     """Mask email addresses and phone numbers before sending text to Gemini."""
     masked = _EMAIL_RE.sub("[email masked]", text)
@@ -105,7 +163,7 @@ CRITICAL RULES:
 4. Label `status` as `"confirmed"` ONLY for explicit, concrete, actionable details (`reason_code`: `"explicit"`).
 5. Label `status` as `"unclear"` for vague/subjective wording (`"vague_term"`), hedged mentions (`"hedged"`), negated mentions (`"negated"`), missing figures (`"missing_value"`), or bare references (`"reference_only"`). Never mark hedged or negated mentions as `"confirmed"`.
 6. Include `cue_word` only when triggered by a short verbatim cue word/phrase (e.g. `"maybe"`, `"modern"`, `"no"`, `"if possible"`).
-7. Do NOT emit Missing items, conflict items, or readiness scores (code computes those). If nothing is stated, return {"items": []}.
+7. Do NOT emit Missing items, conflict items, or readiness scores (code computes those). Respond ONLY with a valid JSON object matching `{"items": [...]}`. If nothing is stated, return {"items": []}.
 
 WORKED EXAMPLES (made-up requests):
 - Clear detail: "5 pages, due by 12 May" ->
@@ -668,14 +726,295 @@ def _invoke_single_model(
     return None, last_code, last_project_wide, f"{last_reason}{trace_str}"
 
 
+def _parse_groq_error(resp: Any) -> Tuple[int, str, str]:
+    """Extract (status_code, api_code, sanitized_message) from Groq HTTP error response."""
+    status_code = int(getattr(resp, "status_code", 500) or 500)
+    api_code = ""
+    raw_msg = f"HTTP {status_code}"
+    try:
+        body = resp.json()
+        err = body.get("error") if isinstance(body, dict) else None
+        if isinstance(err, dict):
+            api_code = str(err.get("code") or err.get("type") or "").strip().lower()
+            if err.get("message"):
+                raw_msg = str(err["message"])
+    except Exception:
+        txt = getattr(resp, "text", "") or ""
+        if txt:
+            raw_msg = txt[:240]
+
+    retry_after = ""
+    headers = getattr(resp, "headers", None)
+    if headers and hasattr(headers, "get"):
+        ra = headers.get("retry-after")
+        if ra:
+            retry_after = f" retry after {ra}s"
+    return status_code, api_code, _sanitize_error_text(f"{raw_msg}{retry_after}")
+
+
+def _is_groq_reasoning_rejection(status_code: int, msg: str) -> bool:
+    low = msg.lower()
+    return status_code == 400 and "reasoning_effort" in low
+
+
+def _is_groq_schema_rejection(status_code: int, api_code: str, msg: str) -> bool:
+    low = msg.lower()
+    return status_code == 400 and (
+        api_code == "json_validate_failed"
+        or any(k in low for k in ("json_schema", "strict", "additionalproperties", "response_format", "schema"))
+    )
+
+
+def _extract_groq_content(data: Any) -> str:
+    if not isinstance(data, dict):
+        return ""
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    first = choices[0]
+    if not isinstance(first, dict):
+        return ""
+    message = first.get("message")
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: List[str] = []
+        for item in content:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return "\n".join(parts)
+    return ""
+
+
+def _invoke_groq_model(
+    httpx_mod: Any,
+    api_key: str,
+    key_fp: str,
+    model_name: str,
+    prompt: str,
+    deadline_monotonic: float,
+) -> Tuple[Optional[List[LLMExtractedItem]], FallbackCode, str]:
+    """Call Groq Chat Completions with strict JSON Schema + json_object fallback and safe logs."""
+    provider_key = f"groq:{key_fp}"
+    blocked = _get_blocked_model_state(provider_key, model_name)
+    if blocked:
+        logger.info("Skipping Groq model=%s due to cached cooldown code=%s", model_name, blocked[0])
+        return None, blocked[0], blocked[1]
+
+    started = time.monotonic()
+    last_code: FallbackCode = "other"
+    last_reason = "other: Groq AI call failed; falling back."
+    last_cooldown = 0.0
+    trace: List[str] = []
+
+    use_strict_schema = not _omit_groq_strict_schema.get(model_name, False)
+    use_reasoning = "gpt-oss" in model_name.lower() and not _omit_groq_reasoning_effort.get(model_name, False)
+
+    for attempt in range(_TRANSIENT_MAX_ATTEMPTS):
+        remaining = deadline_monotonic - time.monotonic()
+        if remaining <= 1.0:
+            last_code = "timeout"
+            last_reason = "timeout: Groq AI time budget exhausted; using fallback."
+            break
+        req_timeout = min(GROQ_TIMEOUT_SECONDS, remaining)
+        t0 = time.monotonic()
+
+        def _send_once(strict_mode: bool, with_reasoning: bool) -> Any:
+            payload: Dict[str, Any] = {
+                "model": model_name,
+                "messages": [
+                    {"role": "system", "content": _SYSTEM_INSTRUCTION},
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": 0.0,
+                "max_completion_tokens": 1800,
+            }
+            if with_reasoning:
+                payload["reasoning_effort"] = "low"
+            if strict_mode:
+                payload["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "briefready_extraction",
+                        "strict": True,
+                        "schema": _GROQ_STRICT_SCHEMA,
+                    },
+                }
+            else:
+                payload["response_format"] = {"type": "json_object"}
+
+            headers = {
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            }
+            timeout_cfg = httpx_mod.Timeout(req_timeout, connect=min(5.0, req_timeout))
+            return httpx_mod.post(GROQ_API_URL, headers=headers, json=payload, timeout=timeout_cfg)
+
+        try:
+            resp = _send_once(use_strict_schema, use_reasoning)
+            if resp.status_code == 400:
+                sc, ac, msg = _parse_groq_error(resp)
+                if use_reasoning and _is_groq_reasoning_rejection(sc, msg):
+                    logger.info("Retrying Groq without reasoning_effort model=%s.", model_name)
+                    _omit_groq_reasoning_effort[model_name] = True
+                    use_reasoning = False
+                    resp = _send_once(use_strict_schema, False)
+                if resp.status_code == 400:
+                    sc, ac, msg = _parse_groq_error(resp)
+                    if use_strict_schema and _is_groq_schema_rejection(sc, ac, msg):
+                        logger.info("Falling back to Groq json_object response_format model=%s.", model_name)
+                        _omit_groq_strict_schema[model_name] = True
+                        use_strict_schema = False
+                        resp = _send_once(False, use_reasoning)
+
+            if resp.status_code >= 400:
+                sc, ac, msg = _parse_groq_error(resp)
+                raise _HTTPProviderError(sc, msg, ac)
+
+            raw_text = _extract_groq_content(resp.json())
+            if not raw_text or not str(raw_text).strip():
+                last_code = "bad_json"
+                last_reason = "bad_json: Empty Groq response; using fallback."
+                return None, last_code, last_reason
+
+            cleaned = _strip_json_fences(str(raw_text))
+            envelope = LLMExtractionEnvelope.model_validate_json(cleaned)
+
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            logger.info(
+                "Groq extraction succeeded model=%s prompt=%s latency_ms=%d raw_items=%d strict=%s",
+                model_name,
+                PROMPT_VERSION,
+                elapsed_ms,
+                len(envelope.items),
+                use_strict_schema,
+            )
+            return envelope.items, "other", ""
+        except Exception as exc:
+            code, should_retry, cooldown_s, _pw, readable = _classify_error(exc)
+            http_status, _, clean_msg = _extract_safe_error_details(exc)
+            # httpx timeouts / connection errors classify uniformly cleanly
+            if "timeout" in type(exc).__name__.lower():
+                code, should_retry, cooldown_s = "timeout", False, 0.0
+                readable = "timeout: Groq request timed out; using fallback."
+            elif "request" in type(exc).__name__.lower() or "connect" in type(exc).__name__.lower():
+                if code == "other":
+                    should_retry = True
+                    cooldown_s = _SERVICE_UNAVAILABLE_COOLDOWN_SECONDS
+            last_code = code
+            last_reason = readable.replace("AI ", "Groq AI ", 1) if readable.startswith(("auth:", "timeout:", "rate_limited:", "quota_exhausted:", "service_unavailable:", "invalid_request:", "model_unavailable:", "bad_json:")) else readable
+            last_cooldown = cooldown_s
+            trace.append(
+                f"groq#{attempt+1}:{model_name}:{http_status or type(exc).__name__}({int((time.monotonic()-t0)*1000)}ms):{clean_msg[:80]}"
+            )
+            logger.warning(
+                "Groq attempt %d failed model=%s code=%s http_status=%s err=%s msg=%s",
+                attempt + 1,
+                model_name,
+                code,
+                http_status,
+                type(exc).__name__,
+                clean_msg,
+            )
+            if not should_retry or attempt >= _TRANSIENT_MAX_ATTEMPTS - 1:
+                break
+            backoff = _compute_backoff_seconds(attempt)
+            if (deadline_monotonic - time.monotonic()) < (backoff + 2.0):
+                break
+            time.sleep(backoff)
+
+    _record_model_cooldown(provider_key, model_name, last_code, last_cooldown, last_reason)
+    trace_str = f" [{' | '.join(trace)}]" if trace else ""
+    return None, last_code, f"{last_reason}{trace_str}"
+
+
+def extract_with_groq(
+    request_text: str,
+    reply_text: Optional[str] = None,
+    replies_list: Optional[List[str]] = None,
+    deadline_monotonic: Optional[float] = None,
+) -> Tuple[List[LLMExtractedItem], bool, Optional[str], Optional[str], Optional[FallbackCode]]:
+    """
+    Call Groq Chat Completions API as primary AI provider with structured JSON output.
+    Caches by SHA-256 hash of (groq, PROMPT_VERSION, model, normalized inputs).
+    Logs metrics only, never pasted text or API keys.
+    Returns (items, succeeded, model_name, fallback_reason, fallback_code).
+    """
+    if os.getenv("LLM_ENABLED", "true").lower() in ("0", "false", "no"):
+        return (
+            [],
+            False,
+            None,
+            "disabled: AI extraction turned off (LLM_ENABLED=false); using rule engine.",
+            "disabled",
+        )
+
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    model_name = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip() or DEFAULT_GROQ_MODEL
+
+    if not api_key:
+        return (
+            [],
+            False,
+            None,
+            "no_key: GROQ_API_KEY not configured.",
+            "no_key",
+        )
+
+    joined_replies = "\0".join(replies_list) if replies_list else (reply_text or "")
+    cache_key = hashlib.sha256(
+        f"groq\0{PROMPT_VERSION}\0{model_name}\0{request_text}\0{joined_replies}".encode("utf-8")
+    ).hexdigest()
+    if cache_key in _response_cache:
+        cached_items, cached_model = _response_cache[cache_key]
+        logger.info("Groq cache hit model=%s prompt=%s items=%d", cached_model, PROMPT_VERSION, len(cached_items))
+        return cached_items, True, cached_model, None, None
+
+    try:
+        import httpx
+    except Exception as exc:
+        logger.warning("httpx client unavailable for Groq: %s", type(exc).__name__)
+        return (
+            [],
+            False,
+            model_name,
+            f"other: HTTP client unavailable ({type(exc).__name__}).",
+            "other",
+        )
+
+    key_fp = _key_fingerprint(api_key)
+    prompt = _build_prompt(request_text, reply_text, replies_list)
+    deadline = deadline_monotonic if deadline_monotonic is not None else (time.monotonic() + TOTAL_LLM_BUDGET_SECONDS)
+
+    items, code, reason = _invoke_groq_model(
+        httpx,
+        api_key,
+        key_fp,
+        model_name,
+        prompt,
+        deadline_monotonic=deadline,
+    )
+    if items is not None:
+        if len(_response_cache) >= _MAX_CACHE_ENTRIES:
+            _response_cache.pop(next(iter(_response_cache)))
+        _response_cache[cache_key] = (items, model_name)
+        return items, True, model_name, None, None
+
+    return [], False, model_name, reason, code
+
+
 def extract_with_gemini(
     request_text: str,
     reply_text: Optional[str] = None,
     replies_list: Optional[List[str]] = None,
+    deadline_monotonic: Optional[float] = None,
 ) -> Tuple[List[LLMExtractedItem], bool, Optional[str], Optional[str], Optional[FallbackCode]]:
     """
     Call Gemini API via a single isolated adapter using the Interactions API.
-    Caches by SHA-256 hash of (PROMPT_VERSION, model, normalized inputs).
+    Caches by SHA-256 hash of (gemini, PROMPT_VERSION, model, normalized inputs).
     Logs metrics only, never pasted text.
     Returns (items, succeeded, model_name, fallback_reason, fallback_code).
     """
@@ -704,7 +1043,7 @@ def extract_with_gemini(
 
     joined_replies = "\0".join(replies_list) if replies_list else (reply_text or "")
     cache_key = hashlib.sha256(
-        f"{PROMPT_VERSION}\0{model_name}\0{request_text}\0{joined_replies}".encode("utf-8")
+        f"gemini\0{PROMPT_VERSION}\0{model_name}\0{request_text}\0{joined_replies}".encode("utf-8")
     ).hexdigest()
     if cache_key in _response_cache:
         cached_items, cached_model = _response_cache[cache_key]
@@ -730,9 +1069,9 @@ def extract_with_gemini(
     if sdk_cfg is not None and hasattr(sdk_cfg, "retry_config"):
         sdk_cfg.retry_config = None
 
-    key_fp = _key_fingerprint(api_key)
+    key_fp = f"gemini:{_key_fingerprint(api_key)}"
     prompt = _build_prompt(request_text, reply_text, replies_list)
-    deadline = time.monotonic() + TOTAL_LLM_BUDGET_SECONDS
+    deadline = deadline_monotonic if deadline_monotonic is not None else (time.monotonic() + TOTAL_LLM_BUDGET_SECONDS)
 
     items, code, project_wide, reason = _invoke_single_model(
         client,

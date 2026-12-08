@@ -280,7 +280,7 @@ function formatAiFallbackNotice(code: FallbackCode): string {
     case "rate_limited":
       return "AI rate limit reached — Basic mode (non-AI rules) was used with verified quotes. Wait a moment before retrying AI.";
     case "service_unavailable":
-      return "Gemini AI provider is temporarily unavailable — Basic mode (non-AI rules) was used with verified quotes.";
+      return "AI provider is temporarily unavailable — Basic mode (non-AI rules) was used with verified quotes.";
     case "timeout":
       return "AI request timed out — Basic mode (non-AI rules) was used with verified quotes.";
     case "auth":
@@ -917,14 +917,16 @@ export default function App() {
             syncOutputsFromAnalysis(
               {
                 ...fastResult,
-                verification: {
-                  ...fastResult.verification,
-                  llm_attempted: true,
-                  llm_succeeded: false,
-                  analysis_mode: "hybrid_fallback",
-                  fallback_code: mappedCode,
-                  fallback_reason: formatAiFallbackNotice(mappedCode),
-                },
+              verification: {
+                ...fastResult.verification,
+                llm_attempted: true,
+                llm_succeeded: false,
+                analysis_mode: "hybrid_fallback",
+                provider: "basic",
+                fallback_used: true,
+                fallback_code: mappedCode,
+                fallback_reason: formatAiFallbackNotice(mappedCode),
+              },
               },
               false
             );
@@ -1530,6 +1532,21 @@ export default function App() {
       }
     }
     if (
+      analysis.verification.analysis_mode === "hybrid" &&
+      analysis.verification.llm_succeeded &&
+      analysis.verification.fallback_used &&
+      analysis.verification.provider === "gemini"
+    ) {
+      const key = "provider-fallback-gemini";
+      if (dismissedNoticeKey !== key) {
+        return {
+          key,
+          tone: "info",
+          text: "Primary AI (Groq) was unavailable — Gemini AI verified extraction was used.",
+        };
+      }
+    }
+    if (
       aiRefinedNotice &&
       analysis.verification.analysis_mode === "hybrid" &&
       analysis.verification.llm_succeeded
@@ -1562,7 +1579,15 @@ export default function App() {
 
   const aiSucceeded =
     analysis?.verification.analysis_mode === "hybrid" &&
-    analysis?.verification.llm_succeeded === true;
+    analysis?.verification.llm_succeeded === true &&
+    analysis?.verification.provider !== "basic";
+  const resolvedAiProviderLabel = aiSucceeded
+    ? analysis?.verification.provider === "gemini" ||
+      (!analysis?.verification.provider &&
+        (analysis?.verification.model_name || "").toLowerCase().includes("gemini"))
+      ? "Gemini"
+      : "Groq"
+    : null;
   const aiFailed =
     analysis?.verification.analysis_mode === "hybrid_fallback" ||
     (analysis?.verification.llm_attempted === true &&
@@ -1570,7 +1595,7 @@ export default function App() {
       analysis?.verification.fallback_code !== "disabled");
 
   const aiModeLabel = aiSucceeded
-    ? "AI extraction on"
+    ? `AI extraction on (${resolvedAiProviderLabel})`
     : aiFailed
       ? "Basic mode (non-AI · AI unavailable)"
       : refiningWithAi
@@ -2776,7 +2801,7 @@ export default function App() {
                         <strong>{analysis.review_items.filter((i) => i.status !== "missing").length}</strong> ·{" "}
                         {analysis.verification.llm_dropped_unverified} unverified discarded ·{" "}
                         <strong>
-                          {aiSucceeded ? "AI-assisted + rules" : "Basic mode (non-AI rules)"}
+                          {aiSucceeded ? `AI-assisted (${resolvedAiProviderLabel}) + rules` : "Basic mode (non-AI rules)"}
                         </strong>
                       </span>
                       {analysis.evidence && (

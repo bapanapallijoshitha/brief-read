@@ -10,6 +10,10 @@ services:
         value: "true"
       - key: LLM_ENABLED
         value: "true"
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: GROQ_API_KEY
+        sync: false
       - key: GEMINI_MODEL
         value: gemini-3.6-flash
       - key: GEMINI_FALLBACK_MODEL

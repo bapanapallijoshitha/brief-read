@@ -5,7 +5,7 @@ from typing import Dict, List, Optional, Tuple
 from .conflict_detector import detect_conflicts
 from .intelligence import build_risk_report, build_traceability
 from .lexicon import CORE_FIELDS_ORDER, FIELD_META
-from .llm_adapter import PROMPT_VERSION, extract_with_gemini
+from .llm_adapter import PROMPT_VERSION, extract_with_gemini, extract_with_groq
 from .normalizer import detect_language_notice, normalize_optional_text, normalize_text
 from .output_builder import (
     build_brief,
@@ -30,7 +30,8 @@ from .schemas import (
     RecomputeRequest,
     ReplyDiffRow,
     ReplySummaryStats,
-    ReviewItem,
+        ReviewItem,
+    ProviderName,
     VerificationStats,
 )
 
@@ -297,26 +298,84 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
         named_replies=named_replies if norm_replies else None,
     )
 
-    # Step 2b + Step 3: Optional LLM extraction followed by code-enforced quote verification
-    verification = VerificationStats(analysis_mode="rules_only")
+    # Step 2b + Step 3: Provider chain (Groq primary -> Gemini secondary -> Basic fallback)
+    verification = VerificationStats(analysis_mode="rules_only", provider="basic")
     verified_llm_items: List[ReviewItem] = []
 
     if payload.use_llm:
         verification.llm_attempted = True
+        attempted_providers: List[str] = []
         try:
-            if norm_replies:
-                raw_llm_items, succeeded, model_name, fallback_reason, fallback_code = extract_with_gemini(
-                    norm_request,
-                    None,
-                    replies_list=norm_replies,
-                )
+            def _call_provider(fn):
+                if norm_replies:
+                    return fn(norm_request, None, replies_list=norm_replies)
+                return fn(norm_request, norm_reply)
+
+            raw_llm_items, succeeded, groq_model, groq_reason, groq_code = _call_provider(extract_with_groq)
+            if groq_code not in ("no_key", "disabled"):
+                attempted_providers.append("groq")
+
+            used_provider: ProviderName = "basic"
+            used_model: Optional[str] = groq_model
+            fallback_used = False
+            fallback_reason = groq_reason
+            fallback_code = groq_code
+
+            if succeeded:
+                used_provider = "groq"
+                fallback_used = False
+                fallback_reason = None
+                fallback_code = None
             else:
-                raw_llm_items, succeeded, model_name, fallback_reason, fallback_code = extract_with_gemini(
-                    norm_request,
-                    norm_reply,
-                )
-            verification.model_name = model_name
+                gem_items, gem_ok, gem_model, gem_reason, gem_code = _call_provider(extract_with_gemini)
+                if gem_code not in ("no_key", "disabled"):
+                    attempted_providers.append("gemini")
+
+                if gem_ok:
+                    raw_llm_items = gem_items
+                    succeeded = True
+                    used_provider = "gemini"
+                    used_model = gem_model
+                    fallback_used = "groq" in attempted_providers
+                    fallback_reason = (
+                        f"Primary provider Groq failed ({groq_code}); Gemini fallback succeeded."
+                        if fallback_used
+                        else None
+                    )
+                    fallback_code = None
+                elif "groq" in attempted_providers and gem_code == "no_key":
+                    used_provider = "basic"
+                    used_model = groq_model
+                    fallback_used = True
+                    fallback_code = groq_code
+                    fallback_reason = f"{groq_reason} (Gemini fallback key not configured.)"
+                elif gem_code not in ("no_key", "disabled"):
+                    used_provider = "basic"
+                    used_model = gem_model or groq_model
+                    fallback_used = True
+                    fallback_code = gem_code
+                    if "groq" in attempted_providers and groq_reason:
+                        fallback_reason = f"{gem_reason} | Primary: {groq_reason}"
+                    else:
+                        fallback_reason = gem_reason
+                elif gem_code == "disabled":
+                    used_provider = "basic"
+                    used_model = None
+                    fallback_used = False
+                    fallback_code = "disabled"
+                    fallback_reason = gem_reason
+                else:
+                    used_provider = "basic"
+                    used_model = None
+                    fallback_used = False
+                    fallback_code = "no_key"
+                    fallback_reason = "no_key: No AI API key configured (GROQ_API_KEY / GEMINI_API_KEY); using Basic mode."
+
+            verification.provider = used_provider
+            verification.model_name = used_model
             verification.llm_succeeded = succeeded
+            verification.fallback_used = fallback_used
+            verification.attempted_providers = attempted_providers
             verification.fallback_reason = fallback_reason
             verification.fallback_code = fallback_code
 
@@ -377,10 +436,13 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
         except Exception as exc:
             verified_llm_items = []
             verification.llm_succeeded = False
+            verification.provider = "basic"
+            verification.fallback_used = bool(attempted_providers)
+            verification.attempted_providers = attempted_providers
             verification.analysis_mode = "hybrid_fallback"
             verification.fallback_code = "other"
             verification.fallback_reason = (
-                f"other: AI stage error ({type(exc).__name__}); fell back to rule engine."
+                f"other: AI stage error ({type(exc).__name__}); fell back to Basic mode."
             )
 
     # Step 4: Merge rules + verified LLM items, add missing decisions
@@ -389,6 +451,8 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
     except Exception as exc:
         merged_items = list(rule_items)
         verification.llm_succeeded = False
+        verification.provider = "basic"
+        verification.fallback_used = True
         verification.analysis_mode = "hybrid_fallback"
         verification.fallback_reason = (
             f"Merge error ({type(exc).__name__}); fell back to rule engine."
@@ -484,6 +548,7 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
         discarded_unverified=verification.llm_dropped_unverified,
         disagreements=sum(1 for it in all_items if it.disagreement),
         model_name=verification.model_name,
+        provider=verification.provider,
         prompt_version=PROMPT_VERSION,
         latency_ms=int((time.monotonic() - started) * 1000),
     )
@@ -573,6 +638,7 @@ def recompute_from_edits(payload: RecomputeRequest) -> AnalyzeResponse:
         discarded_unverified=payload.verification.llm_dropped_unverified if payload.verification else 0,
         disagreements=sum(1 for it in payload.items if it.disagreement),
         model_name=payload.verification.model_name if payload.verification else None,
+        provider=payload.verification.provider if payload.verification else "basic",
         prompt_version=PROMPT_VERSION,
         latency_ms=0,
     )
