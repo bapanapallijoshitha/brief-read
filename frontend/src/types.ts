@@ -301,6 +301,7 @@ export interface LanguageNotice {
 }
 
 export type RiskLevel = "critical" | "high" | "medium" | "low";
+export type RevisionPolicyStatus = "explicit_cap" | "unlimited" | "ambiguous" | "not_mentioned";
 export type VerificationState =
   | "verified_quote"
   | "assumption_unverified"
@@ -355,6 +356,7 @@ export interface RiskItem {
   recommended_action: string;
   suggested_question?: string | null;
   related_question_id: string | null;
+  resolved?: boolean;
 }
 
 export interface RiskReport {
@@ -363,6 +365,7 @@ export interface RiskReport {
   high_count: number;
   medium_count: number;
   low_count: number;
+  revision_policy?: RevisionPolicyStatus;
   summary: string;
   items: RiskItem[];
 }

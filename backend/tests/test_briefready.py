@@ -3058,6 +3058,84 @@ def test_stage1_scope_change_incremental_replace_modified_removed_estimates():
     assert all(it["change_label"] == "Unchanged" for it in d_nc["items"])
 
 
+def test_stage2_risks_conflicts_revision_policy_and_readiness():
+    # 1. Conflict returns both contradicting quotes; unrelated statements produce zero conflicts
+    r_conf = analyze_request(
+        AnalyzeRequest(
+            request_text="Build a single-page website with 5 pages for a clinic.",
+            use_llm=False,
+        )
+    )
+    assert len(r_conf.conflicts) >= 1
+    c0 = r_conf.conflicts[0]
+    assert c0.quote_a and c0.quote_b and c0.quote_a != c0.quote_b
+
+    r_unrel = analyze_request(
+        AnalyzeRequest(
+            request_text="Build a React website with no login needed. Include a contact form and budget $1,500.",
+            use_llm=False,
+        )
+    )
+    assert r_unrel.conflicts == []
+
+    # 2. Revision policy 4-way distinction (explicit_cap / unlimited / not_mentioned / ambiguous)
+    r_rev_cap = analyze_request(AnalyzeRequest(request_text="Build a 5-page website. 2 rounds of revisions included.", use_llm=False))
+    assert r_rev_cap.risk_report.revision_policy == "explicit_cap"
+
+    r_rev_unlim = analyze_request(AnalyzeRequest(request_text="Build a 5-page website with unlimited revisions until we're happy.", use_llm=False))
+    assert r_rev_unlim.risk_report.revision_policy == "unlimited"
+    assert r_rev_unlim.conflicts == []  # risk, NOT a contradiction
+    assert any(rk.field == "revisions" and rk.severity in ("critical", "high") for rk in r_rev_unlim.risk_report.items)
+
+    r_rev_none = analyze_request(AnalyzeRequest(request_text="Build a 5-page website.", use_llm=False))
+    assert r_rev_none.risk_report.revision_policy == "not_mentioned"
+    rev_missing_risk = next(rk for rk in r_rev_none.risk_report.items if rk.field == "revisions")
+    assert rev_missing_risk.severity == "low"
+
+    r_rev_amb = analyze_request(AnalyzeRequest(request_text="Build a 5-page website with a few tweaks after launch.", use_llm=False))
+    assert r_rev_amb.risk_report.revision_policy == "ambiguous"
+    rev_amb_risk = next(rk for rk in r_rev_amb.risk_report.items if rk.field == "revisions")
+    assert rev_amb_risk.severity == "medium"
+
+    # 3. Project Readiness label ranges + recalculation after reply
+    r_low = analyze_request(AnalyzeRequest(request_text="Build a modern website quickly", use_llm=False))
+    assert r_low.readiness.score < 50
+    assert r_low.readiness.grade_label == "Significant details unresolved"
+
+    r_mid = analyze_request(
+        AnalyzeRequest(
+            request_text="Need a 5-page business website with online ordering, ASAP. Budget is flexible.",
+            use_llm=False,
+        )
+    )
+    assert 50 <= r_mid.readiness.score < 80
+    assert r_mid.readiness.grade_label == "Clarification recommended"
+
+    r_high = analyze_request(
+        AnalyzeRequest(
+            request_text=(
+                "Need a 5-page website with contact form. Budget is $1,500, launch by 20 December. "
+                "We will send all text and photos. 2 rounds of revisions included. Modern style guide: https://example.com. "
+                "Done when live on our domain."
+            ),
+            use_llm=False,
+        )
+    )
+    assert r_high.readiness.score >= 80
+    assert r_high.readiness.grade_label == "More details confirmed"
+
+    r_after_rep = analyze_request(
+        AnalyzeRequest(
+            request_text="Build a modern website quickly",
+            replies=["5 pages, budget $1,500, we will send the text and photos by 20 December."],
+            use_llm=False,
+            previous_analysis=r_low,
+        )
+    )
+    assert r_after_rep.readiness.score > r_low.readiness.score
+
+
+
 
 
 

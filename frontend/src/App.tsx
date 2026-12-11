@@ -25,6 +25,7 @@ import {
   SAMPLE_PRESETS,
   analyzeRequestApi,
   applyApprovedScopeChanges,
+  computeEffectiveReadiness,
   computeVersionDiff,
   displayBriefFieldValue,
   formatBriefAsMarkdown,
@@ -1554,10 +1555,16 @@ export default function App() {
     [scopeChanges]
   );
 
-  const currentSnapshot: AnalyzeResponse | null = analysis
+  const effectiveReadiness = useMemo(
+    () => (analysis ? computeEffectiveReadiness(analysis.readiness, effectiveBrief) : null),
+    [analysis, effectiveBrief]
+  );
+
+  const currentSnapshot: AnalyzeResponse | null = analysis && effectiveReadiness
     ? {
         ...analysis,
         brief: effectiveBrief,
+        readiness: effectiveReadiness,
         checklist_confirmed: editableChecklist,
         questions: editableQuestions,
       }
@@ -1679,13 +1686,13 @@ export default function App() {
   const aiModeLabel = aiSucceeded
     ? `AI extraction on (${resolvedAiProviderLabel})`
     : aiFailed
-      ? "Basic mode (non-AI · AI unavailable)"
+      ? "Basic mode: lower accuracy (AI unavailable)"
       : refiningWithAi
-        ? "Basic mode ready (checking AI…)"
+        ? "Basic mode: lower accuracy (checking AI…)"
         : llmConfigured === false
-          ? "Basic mode (non-AI · no key)"
+          ? "Basic mode: lower accuracy (no key)"
           : !useLlm || doNotSendToAi || analysis?.verification.analysis_mode === "rules_only"
-            ? "Basic mode (non-AI)"
+            ? "Basic mode: lower accuracy"
             : "AI ready";
 
   return (
@@ -2297,38 +2304,49 @@ export default function App() {
                       : "All core project details are confirmed"}
                   </h2>
                   <p className="outcome-sub">
-                    Every point is checked against your client&apos;s words · {analysis.readiness.grade_label}
+                    Every point is checked against your client&apos;s words ·{" "}
+                    {effectiveReadiness?.grade_label ?? analysis.readiness.grade_label}
                   </p>
                 </div>
 
-                {/* Bordered Self-Contained Readiness Card */}
+                {/* Bordered Self-Contained Project Readiness Card */}
                 <div className="readiness-card">
                   <div className="score-pill" title={analysis.readiness.formula_summary}>
-                    <span style={{ fontSize: "var(--fs-12)", color: "var(--text-muted)" }}>Readiness</span>
+                    <span style={{ fontSize: "var(--fs-12)", color: "var(--text-muted)" }}>
+                      Project Readiness
+                    </span>
                     <strong>
-                      {analysis.readiness.score} / {analysis.readiness.max_score}
+                      {(effectiveReadiness ?? analysis.readiness).score} / {analysis.readiness.max_score}
                     </strong>
-                    {analysis.readiness.delta_summary && (
-                      <Badge tone="brand">{analysis.readiness.delta_summary}</Badge>
+                    {(effectiveReadiness?.delta_summary ?? analysis.readiness.delta_summary) && (
+                      <Badge tone="brand">
+                        {effectiveReadiness?.delta_summary ?? analysis.readiness.delta_summary}
+                      </Badge>
                     )}
                   </div>
+                  <p style={{ margin: "4px 0 0", fontSize: "var(--fs-12)", color: "var(--text-muted)" }}>
+                    Decision-support indicator, not a guarantee that a project is safe to accept.
+                  </p>
 
                   <div
                     className="readiness-bar-track"
                     role="progressbar"
-                    aria-valuenow={analysis.readiness.score}
+                    aria-valuenow={(effectiveReadiness ?? analysis.readiness).score}
                     aria-valuemin={0}
                     aria-valuemax={100}
-                    aria-label="Intake readiness score"
+                    aria-label="Project Readiness score"
                     style={{ marginTop: "8px" }}
                   >
-                    <div className="readiness-bar-fill" style={{ width: `${analysis.readiness.score}%` }} />
+                    <div
+                      className="readiness-bar-fill"
+                      style={{ width: `${(effectiveReadiness ?? analysis.readiness).score}%` }}
+                    />
                   </div>
 
                   <Disclosure
                     summary={
                       <span style={{ fontSize: "var(--fs-12)", color: "var(--text-secondary)", cursor: "pointer" }}>
-                        How readiness is calculated ({analysis.readiness.penalties.join(", ") || "no penalties"})
+                        How Project Readiness is calculated ({analysis.readiness.penalties.join(", ") || "no penalties"})
                       </span>
                     }
                   >
@@ -2341,7 +2359,7 @@ export default function App() {
                         fontSize: "var(--fs-12)",
                       }}
                     >
-                      {analysis.readiness.breakdown.map((b) => (
+                      {(effectiveReadiness ?? analysis.readiness).breakdown.map((b) => (
                         <div key={b.field} style={{ display: "flex", justifyContent: "space-between", gap: "6px" }}>
                           <span>{b.label}</span>
                           <strong>
@@ -2884,7 +2902,7 @@ export default function App() {
                           <strong>{analysis.review_items.filter((i) => i.status !== "missing" && i.status !== "assumption" && i.quote_verified !== false).length}</strong> ·{" "}
                           {analysis.verification.llm_dropped_unverified} downgraded (quote not verified) ·{" "}
                           <strong>
-                            {aiSucceeded ? `AI-assisted (${resolvedAiProviderLabel}) + rules` : "Basic mode (non-AI rules)"}
+                            {aiSucceeded ? `AI-assisted (${resolvedAiProviderLabel}) + rules` : "Basic mode: lower accuracy"}
                           </strong>
                         </span>
                       {analysis.evidence && (
@@ -3022,26 +3040,60 @@ export default function App() {
                         </span>
                       </summary>
                       <div className="review-list">
-                        {visibleConflicts.map((c) => (
-                          <div
-                            key={c.id}
-                            className="review-card review-card-needs_check"
-                            style={{ background: "var(--needs-check-bg)" }}
-                          >
-                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                              <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-                                <StatusBadge status="needs_check" />
-                                <Badge>{c.field_label}</Badge>
+                        {visibleConflicts.map((c) => {
+                          const conflictQ =
+                            analysis.questions.find((q) => q.id === `q-${c.id}`) ||
+                            analysis.questions.find((q) => q.field === c.field);
+                          return (
+                            <div
+                              key={c.id}
+                              className="review-card review-card-needs_check"
+                              style={{ background: "var(--needs-check-bg)" }}
+                            >
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                                  <StatusBadge status="needs_check" />
+                                  <Badge>{c.field_label}</Badge>
+                                  <Badge tone="changed">Conflict</Badge>
+                                </div>
+                                <Button variant="ghost" size="sm" onClick={() => void handleDismissConflict(c.id)}>
+                                  Resolve / Dismiss
+                                </Button>
                               </div>
-                              <Button variant="ghost" size="sm" onClick={() => void handleDismissConflict(c.id)}>
-                                Resolve / Dismiss
-                              </Button>
+                              <p style={{ margin: "6px 0 0", fontSize: "var(--fs-14)", fontWeight: 600 }}>
+                                {c.summary}
+                              </p>
+                              <div className="conflict-quotes-grid" aria-label={`Contradicting quotes for ${c.field_label}`}>
+                                <div className="conflict-quote-box">
+                                  <div style={{ fontSize: "var(--fs-12)", fontWeight: 700, color: "var(--text-muted)", marginBottom: "4px" }}>
+                                    Statement A ({formatOriginLabel(c.span_a.source)})
+                                  </div>
+                                  <div>“{c.quote_a}”</div>
+                                </div>
+                                <div className="conflict-quote-box">
+                                  <div style={{ fontSize: "var(--fs-12)", fontWeight: 700, color: "var(--text-muted)", marginBottom: "4px" }}>
+                                    Statement B ({formatOriginLabel(c.span_b.source)})
+                                  </div>
+                                  <div>“{c.quote_b}”</div>
+                                </div>
+                              </div>
+                              {conflictQ && (
+                                <div style={{ marginTop: "8px", paddingTop: "6px", borderTop: "1px dashed var(--needs-check-border)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                  <span style={{ fontSize: "var(--fs-12)" }}>
+                                    <strong>Clarification question:</strong> {conflictQ.question}
+                                  </span>
+                                  <CopyButton
+                                    size="sm"
+                                    variant="secondary"
+                                    label="Copy question"
+                                    getText={() => conflictQ.question}
+                                    onCopied={() => showToast("Conflict question copied")}
+                                  />
+                                </div>
+                              )}
                             </div>
-                            <p style={{ margin: "6px 0 0", fontSize: "var(--fs-14)", fontWeight: 600 }}>
-                              {c.summary}
-                            </p>
-                          </div>
-                        ))}
+                          );
+                        })}
                         {needsCheckItems.map((item) => (
                           <ReviewCard
                             key={item.id}
@@ -3474,6 +3526,7 @@ export default function App() {
                         high_count: 0,
                         medium_count: 0,
                         low_count: 0,
+                        revision_policy: "not_mentioned",
                         summary: "Run an analysis to generate the risk report.",
                         items: [],
                       }
@@ -3481,6 +3534,8 @@ export default function App() {
                     qualityCategories={analysis.readiness.quality_categories ?? []}
                     suggestions={analysis.readiness.suggestions ?? []}
                     onJumpToQuestion={handleJumpToQuestion}
+                    readinessScore={(effectiveReadiness ?? analysis.readiness).score}
+                    readinessLabel={(effectiveReadiness ?? analysis.readiness).grade_label}
                   />
                 </div>
 
@@ -3492,7 +3547,7 @@ export default function App() {
                     traceabilityEntries={analysis.traceability ?? []}
                     requirementApprovals={requirementApprovals}
                     currentBrief={effectiveBrief}
-                    readinessScore={analysis.readiness.score}
+                    readinessScore={(effectiveReadiness ?? analysis.readiness).score}
                     onRecordDecision={handleRecordApprovalDecision}
                     onUpdateRequirementApproval={(reqId, nextSt) => {
                       setRequirementApprovals((prev) => ({ ...prev, [reqId]: nextSt }));
@@ -3717,7 +3772,10 @@ export default function App() {
           <section className="print-only-sheet" aria-label="Printable brief summary">
             <h1>BriefReady — Draft Project Brief</h1>
             <p>
-              Readiness: {analysis?.readiness.score}/100 ({analysis?.readiness.grade_label})
+              Project Readiness: {currentSnapshot.readiness.score}/100 ({currentSnapshot.readiness.grade_label})
+            </p>
+            <p style={{ fontSize: "11px" }}>
+              Decision-support indicator, not a guarantee that a project is safe to accept.
             </p>
             <table>
               <thead>

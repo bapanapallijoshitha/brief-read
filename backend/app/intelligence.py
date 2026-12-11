@@ -14,6 +14,7 @@ from .schemas import (
     QuoteSource,
     RedFlag,
     ReviewItem,
+    RevisionPolicyStatus,
     RiskItem,
     RiskLevel,
     RiskReport,
@@ -453,7 +454,7 @@ def build_risk_report(
 
         if it.negation_detected or it.disagreement or it.field in high_fields:
             sev = "high"
-        elif it.field in medium_fields:
+        elif it.field in medium_fields or (it.field == "revisions" and it.status != "missing"):
             sev = "medium"
         else:
             sev = "low"
@@ -580,12 +581,42 @@ def build_risk_report(
             parts.append(f"{low_cnt} low")
         summary = f"Overall {overall} risk ({', '.join(parts)}) across {len(risks)} unresolved item{'s' if len(risks) != 1 else ''}."
 
+    active_rev_items = [
+        it
+        for it in items
+        if it.field == "revisions" and it.superseded_by is None and not it.resolved_by_reply
+    ]
+    has_unlim_rev = any(
+        rf.field == "revisions" and ("unlimited" in rf.phrase.lower() or "as many" in rf.phrase.lower())
+        for rf in red_flags
+    ) or any(
+        it.status != "missing"
+        and it.quote
+        and ("unlimited" in it.quote.lower() or "as many" in it.quote.lower())
+        for it in active_rev_items
+    )
+    if any(
+        it.status == "confirmed"
+        and not it.negation_detected
+        and it.display_status != "needs_check"
+        and "unlimited" not in (it.quote or "").lower()
+        for it in active_rev_items
+    ):
+        rev_policy: RevisionPolicyStatus = "explicit_cap"
+    elif has_unlim_rev:
+        rev_policy = "unlimited"
+    elif any(it.status in ("unclear", "assumption") or it.display_status == "needs_check" for it in active_rev_items):
+        rev_policy = "ambiguous"
+    else:
+        rev_policy = "not_mentioned"
+
     return RiskReport(
         overall_risk=overall,
         critical_count=crit_cnt,
         high_count=high_cnt,
         medium_count=med_cnt,
         low_count=low_cnt,
+        revision_policy=rev_policy,
         summary=summary,
         items=risks,
     )

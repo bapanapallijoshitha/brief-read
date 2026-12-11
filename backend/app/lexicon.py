@@ -758,7 +758,7 @@ VAGUE_LEXICON: List[VagueRule] = [
     ),
     VagueRule(
         rule_id="VAGUE_REVISIONS",
-        pattern=r"\buntil (?:we are|we're|i am|i'm) happy\b|\ba few tweaks\b|\bsome changes\b|\bunlimited revisions\b|\brevisions?\s*[:is-]+\s*unlimited\b",
+        pattern=r"\buntil (?:we are|we're|i am|i'm) happy\b|\ba few tweaks\b|\bsome changes\b|\bunlimited (?:revisions|tweaks|edits|changes)\b|\brevisions?\s*[:is-]+\s*unlimited\b|\bas many revisions as (?:needed|we want|required)\b",
         field="revisions",
         category="constraint",
         note="Open-ended revision expectation without a fixed round limit.",
@@ -796,7 +796,7 @@ VAGUE_LEXICON: List[VagueRule] = [
 RED_FLAG_LEXICON: List[RedFlagRule] = [
     RedFlagRule(
         rule_id="RF_UNLIMITED_REVISIONS",
-        pattern=r"\bunlimited revisions\b|\brevisions?\s*[:is-]+\s*unlimited\b",
+        pattern=r"\bunlimited (?:revisions|tweaks|edits|changes)\b|\brevisions?\s*[:is-]+\s*unlimited\b|\bas many revisions as (?:needed|we want|required)\b",
         reason="Open-ended revision commitment without a cap can cause unbounded rework.",
         severity="serious",
         field="revisions",

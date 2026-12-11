@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, CheckCircle2, FileCheck2, Lock, RotateCcw, ShieldAlert, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FileCheck2, Info, Lock, RotateCcw, ShieldAlert, XCircle } from "lucide-react";
 import type {
   ApprovalRecord,
   ApprovalStatus,
@@ -173,41 +173,137 @@ export function RiskAssessmentPanel({
   qualityCategories,
   suggestions,
   onJumpToQuestion,
+  readinessScore,
+  readinessLabel,
 }: {
   riskReport: RiskReport;
   qualityCategories: QualityCategoryScore[];
   suggestions: string[];
   onJumpToQuestion: (qId: string) => void;
+  readinessScore?: number;
+  readinessLabel?: string;
 }) {
   const [sevFilter, setSevFilter] = useState<"all" | "critical" | "high" | "medium" | "low">("all");
+  const [showMedium, setShowMedium] = useState(false);
+  const [showLow, setShowLow] = useState(false);
+
   const items = riskReport.items.filter((r) => (sevFilter === "all" ? true : r.severity === sevFilter));
+  const highAndCrit = items.filter((r) => r.severity === "critical" || r.severity === "high");
+  const mediumRisks = items.filter((r) => r.severity === "medium");
+  const lowRisks = items.filter((r) => r.severity === "low");
+
+  const revPolicyLabel =
+    riskReport.revision_policy === "explicit_cap"
+      ? "Revision policy: Explicit cap"
+      : riskReport.revision_policy === "unlimited"
+        ? "Revision policy: Unlimited (scope risk)"
+        : riskReport.revision_policy === "ambiguous"
+          ? "Revision policy: Ambiguous wording"
+          : "Revision policy: Not mentioned";
+
+  const renderRiskCard = (rk: (typeof riskReport.items)[number]) => {
+    const isCriticalOrHigh = rk.severity === "critical" || rk.severity === "high";
+    const isMedium = rk.severity === "medium";
+    const cardClass = isCriticalOrHigh
+      ? "review-card review-card-missing"
+      : isMedium
+        ? "review-card review-card-unclear"
+        : "review-card";
+    const pillClass = isCriticalOrHigh
+      ? "severity-pill severity-serious"
+      : isMedium
+        ? "severity-pill severity-warning"
+        : "severity-pill severity-info";
+
+    return (
+      <article key={rk.id} className={cardClass}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            <span className={pillClass}>
+              {isCriticalOrHigh || isMedium ? (
+                <AlertTriangle size={12} aria-hidden="true" />
+              ) : (
+                <Info size={12} aria-hidden="true" />
+              )}
+              <span>{rk.severity} risk</span>
+            </span>
+            <Badge>{rk.field_label}</Badge>
+            <Badge tone={rk.resolved ? "brand" : "neutral"}>
+              {rk.resolved ? "Resolved" : "Open"}
+            </Badge>
+          </div>
+          {rk.related_question_id && (
+            <Button variant="ghost" size="sm" onClick={() => onJumpToQuestion(rk.related_question_id!)}>
+              Go to question
+            </Button>
+          )}
+        </div>
+
+        <h4 style={{ margin: "6px 0 4px", fontSize: "var(--fs-14)" }}>{rk.title}</h4>
+        <dl className="risk-dl">
+          <dt>Supporting quote(s):</dt>
+          <dd>{rk.evidence || (rk.quote ? `“${rk.quote}”` : "Not stated in client request")}</dd>
+          <dt>Why it matters:</dt>
+          <dd>{rk.why_important}</dd>
+          <dt>Recommended action:</dt>
+          <dd><strong>{rk.recommended_action}</strong></dd>
+          {rk.suggested_question && (
+            <>
+              <dt>Ready-to-send question:</dt>
+              <dd style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <span>{rk.suggested_question}</span>
+                <CopyButton
+                  size="sm"
+                  variant="ghost"
+                  label="Copy question"
+                  getText={() => rk.suggested_question || ""}
+                />
+              </dd>
+            </>
+          )}
+        </dl>
+      </article>
+    );
+  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-      {/* Executive Quality & Risk Header */}
+      {/* Executive Project Readiness & Risk Header */}
       <div className="readiness-card" style={{ marginTop: 0 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
             <ShieldAlert size={18} aria-hidden="true" />
-            <h3 style={{ margin: 0, fontSize: "var(--fs-16)" }}>Project Readiness &amp; Risk Report</h3>
+            <h3 style={{ margin: 0, fontSize: "var(--fs-16)" }}>
+              Project Readiness &amp; Risk Report
+              {typeof readinessScore === "number" ? ` (${readinessScore}/100)` : ""}
+            </h3>
           </div>
-          <span
-            className={`severity-pill severity-${
-              riskReport.overall_risk === "critical" || riskReport.overall_risk === "high"
-                ? "serious"
-                : riskReport.overall_risk === "medium"
-                  ? "warning"
-                  : "info"
-            }`}
-          >
-            Overall risk: {riskReport.overall_risk.toUpperCase()}
-          </span>
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+            <Badge tone={riskReport.revision_policy === "unlimited" ? "changed" : "neutral"}>
+              {revPolicyLabel}
+            </Badge>
+            <span
+              className={`severity-pill severity-${
+                riskReport.overall_risk === "critical" || riskReport.overall_risk === "high"
+                  ? "serious"
+                  : riskReport.overall_risk === "medium"
+                    ? "warning"
+                    : "info"
+              }`}
+            >
+              Overall risk: {riskReport.overall_risk.toUpperCase()}
+            </span>
+          </div>
         </div>
+        <p style={{ margin: "4px 0 0", fontSize: "var(--fs-12)", color: "var(--text-muted)" }}>
+          Decision-support indicator, not a guarantee that a project is safe to accept.
+          {readinessLabel ? ` Status: ${readinessLabel}.` : ""}
+        </p>
         <p style={{ margin: "6px 0 0", fontSize: "var(--fs-14)", color: "var(--text-secondary)" }}>
           {riskReport.summary}
         </p>
 
-        {/* 5-Parameter Evidence-Based Brief Quality Rubric */}
+        {/* Evidence-Based Brief Quality Rubric */}
         {qualityCategories.length > 0 && (
           <div style={{ marginTop: "12px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "8px" }}>
             {qualityCategories.map((qc) => (
@@ -263,71 +359,78 @@ export function RiskAssessmentPanel({
             ["low", `Low (${riskReport.low_count})`],
           ] as const
         ).map(([k, lbl]) => (
-          <Chip key={k} active={sevFilter === k} onClick={() => setSevFilter(k)}>
+          <Chip
+            key={k}
+            active={sevFilter === k}
+            onClick={() => {
+              setSevFilter(k);
+              if (k === "medium") setShowMedium(true);
+              if (k === "low") setShowLow(true);
+            }}
+          >
             {lbl}
           </Chip>
         ))}
       </div>
 
-      {/* Detailed 4-Part Risk Cards */}
-      <div className="review-list">
-        {items.map((rk) => (
-          <article key={rk.id} className="review-card review-card-missing">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                <span
-                  className={`severity-pill severity-${
-                    rk.severity === "critical" || rk.severity === "high"
-                      ? "serious"
-                      : rk.severity === "medium"
-                        ? "warning"
-                        : "info"
-                  }`}
-                >
-                  <AlertTriangle size={12} aria-hidden="true" />
-                  <span>{rk.severity} risk</span>
-                </span>
-                <Badge>{rk.field_label}</Badge>
-                {rk.impact_areas.map((a) => (
-                  <Badge key={a}>{a.replace(/_/g, " ")}</Badge>
-                ))}
-              </div>
-              {rk.related_question_id && (
-                <Button variant="ghost" size="sm" onClick={() => onJumpToQuestion(rk.related_question_id!)}>
-                  Go to question
-                </Button>
-              )}
-            </div>
+      {/* High & Critical Risks (Always visible) */}
+      {highAndCrit.length > 0 && (
+        <div className="review-list" aria-label="High and critical risks">
+          {highAndCrit.map(renderRiskCard)}
+        </div>
+      )}
 
-            <h4 style={{ margin: "6px 0 4px", fontSize: "var(--fs-14)" }}>{rk.title}</h4>
-            {rk.description && (
-              <p style={{ margin: "0 0 6px", fontSize: "var(--fs-12)", color: "var(--text-secondary)" }}>
-                {rk.description}
-              </p>
+      {/* Medium Risks (Collapsed by default with keyboard-accessible toggle) */}
+      {mediumRisks.length > 0 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+          <button
+            type="button"
+            className="risk-collapse-btn"
+            aria-expanded={showMedium || sevFilter === "medium"}
+            onClick={() => setShowMedium((v) => !v)}
+          >
+            <span>
+              Medium ({mediumRisks.length}) — {showMedium || sevFilter === "medium" ? "hide" : "show"}
+            </span>
+            {showMedium || sevFilter === "medium" ? (
+              <ChevronDown size={15} aria-hidden="true" />
+            ) : (
+              <ChevronRight size={15} aria-hidden="true" />
             )}
-            <dl className="risk-dl">
-              <dt>Evidence:</dt>
-              <dd>{rk.evidence || (rk.quote ? `“${rk.quote}”` : "Not stated in client request")}</dd>
-              <dt>Missing / Unclear:</dt>
-              <dd>{rk.what_is_missing_or_unclear}</dd>
-              <dt>Why it matters:</dt>
-              <dd>{rk.why_important}</dd>
-              <dt>Possible impact:</dt>
-              <dd>{rk.potential_consequence}</dd>
-              <dt>Recommended action:</dt>
-              <dd><strong>{rk.recommended_action}</strong></dd>
-              {rk.suggested_question && (
-                <>
-                  <dt>Suggested question:</dt>
-                  <dd>
-                    <span>{rk.suggested_question}</span>
-                  </dd>
-                </>
-              )}
-            </dl>
-          </article>
-        ))}
-      </div>
+          </button>
+          {(showMedium || sevFilter === "medium") && (
+            <div className="review-list" aria-label="Medium priority risks">
+              {mediumRisks.map(renderRiskCard)}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Low Risks (Collapsed by default, non-critical styling) */}
+      {lowRisks.length > 0 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+          <button
+            type="button"
+            className="risk-collapse-btn"
+            aria-expanded={showLow || sevFilter === "low"}
+            onClick={() => setShowLow((v) => !v)}
+          >
+            <span>
+              Low ({lowRisks.length}) — {showLow || sevFilter === "low" ? "hide" : "show"}
+            </span>
+            {showLow || sevFilter === "low" ? (
+              <ChevronDown size={15} aria-hidden="true" />
+            ) : (
+              <ChevronRight size={15} aria-hidden="true" />
+            )}
+          </button>
+          {(showLow || sevFilter === "low") && (
+            <div className="review-list" aria-label="Low priority risks">
+              {lowRisks.map(renderRiskCard)}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

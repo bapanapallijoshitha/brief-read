@@ -747,13 +747,11 @@ def compute_readiness_score(
             delta_summary = f"{sign}{score_delta}: no score change"
 
     if final_score >= 80:
-        grade = "Ready to scope & quote"
-    elif final_score >= 55:
-        grade = "Needs targeted follow-up"
-    elif final_score >= 30:
-        grade = "Early draft — major gaps remain"
+        grade = "More details confirmed"
+    elif final_score >= 50:
+        grade = "Clarification recommended"
     else:
-        grade = "Not ready — clarify before quoting"
+        grade = "Significant details unresolved"
 
     formula = (
         "Sum of 9 core decisions (Confirmed = 100% weight, Unclear = 40%, Assumption = 20%, Missing = 0%), "

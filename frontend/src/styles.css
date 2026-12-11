@@ -1571,6 +1571,48 @@ textarea {
   background: var(--brand-soft);
 }
 
+.conflict-quotes-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
+.conflict-quote-box {
+  padding: var(--sp-2);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--needs-check-border);
+  background: var(--surface-card);
+  font-size: var(--fs-14);
+}
+
+@media (max-width: 720px) {
+  .conflict-quotes-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.risk-collapse-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-muted);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--fs-14);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.risk-collapse-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
 .quote-hl.hl-red_flag mark,
 .quote-hl.hl-has-red-flag mark {
   background: var(--missing-bg);

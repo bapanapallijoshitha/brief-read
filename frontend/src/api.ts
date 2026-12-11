@@ -3,6 +3,7 @@ import type {
   BriefField,
   BriefVersionEntry,
   QuestionItem,
+  ReadinessScore,
   ReviewItem,
   SamplePreset,
   ScopeChangeHistoryEntry,
@@ -341,6 +342,46 @@ export function applyApprovedScopeChanges(
     }
   }
   return result;
+}
+
+export function gradeLabelForScore(score: number): string {
+  if (score >= 80) return "More details confirmed";
+  if (score >= 50) return "Clarification recommended";
+  return "Significant details unresolved";
+}
+
+export function computeEffectiveReadiness(
+  baseReadiness: ReadinessScore,
+  effectiveBrief: BriefField[]
+): ReadinessScore {
+  const briefByField = new Map(effectiveBrief.map((f) => [f.field, f]));
+  let hasApprovedDelta = false;
+  const updatedBreakdown = baseReadiness.breakdown.map((b) => {
+    const bf = briefByField.get(b.field);
+    if (!bf || !bf.approved_change || b.weight <= 0) return b;
+    hasApprovedDelta = true;
+    const isNowConfirmed = bf.status === "confirmed" && Boolean(bf.value && bf.value.trim());
+    const nextEarned = isNowConfirmed ? b.weight : 0;
+    const nextStatus = isNowConfirmed ? ("confirmed" as const) : ("missing" as const);
+    return {
+      ...b,
+      earned: nextEarned,
+      status: nextStatus,
+    };
+  });
+  if (!hasApprovedDelta) return baseReadiness;
+  const rawTotal = updatedBreakdown.reduce((acc, row) => acc + row.earned, 0);
+  const nextScore = Math.max(0, Math.min(100, Math.round(rawTotal)));
+  return {
+    ...baseReadiness,
+    score: nextScore,
+    grade_label: gradeLabelForScore(nextScore),
+    breakdown: updatedBreakdown,
+    delta_summary:
+      nextScore !== baseReadiness.score
+        ? `${nextScore >= baseReadiness.score ? "+" : ""}${nextScore - baseReadiness.score}: scope approval update`
+        : baseReadiness.delta_summary,
+  };
 }
 
 export function displayBriefFieldValue(field: BriefField): string {

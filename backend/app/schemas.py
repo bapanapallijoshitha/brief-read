@@ -423,6 +423,7 @@ class SpamReport(BaseModel):
 
 
 RiskLevel = Literal["critical", "high", "medium", "low"]
+RevisionPolicyStatus = Literal["explicit_cap", "unlimited", "ambiguous", "not_mentioned"]
 VerificationState = Literal[
     "verified_quote",
     "assumption_unverified",
@@ -475,6 +476,7 @@ class RiskItem(BaseModel):
     recommended_action: str
     suggested_question: Optional[str] = None
     related_question_id: Optional[str] = None
+    resolved: bool = False
 
 
 class RiskReport(BaseModel):
@@ -483,6 +485,7 @@ class RiskReport(BaseModel):
     high_count: int = 0
     medium_count: int = 0
     low_count: int = 0
+    revision_policy: RevisionPolicyStatus = "not_mentioned"
     summary: str = "No major risks detected."
     items: List[RiskItem] = Field(default_factory=list)
 
