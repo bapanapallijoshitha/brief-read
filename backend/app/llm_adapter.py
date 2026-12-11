@@ -25,11 +25,11 @@ PROMPT_VERSION = "v3"
 # Timeout & budget policy:
 # - Groq (primary) uses 10s HTTP connect+read timeout so failure leaves budget for Gemini
 # - Gemini generate_content requires >= 10s (10,000 ms) minimum server deadline (X-Server-Timeout >= 10)
-# - 28s total budget across providers keeps Basic mode fallback fast while allowing 1 retry on bad_json
+# - 20s total budget across providers keeps Basic mode fallback fast while allowing 1 retry on bad_json
 MIN_GENERATE_CONTENT_TIMEOUT_SECONDS = 10.0
 REQUEST_TIMEOUT_SECONDS = 12.0
 GENERATE_CONTENT_TIMEOUT_SECONDS = 12.0
-TOTAL_LLM_BUDGET_SECONDS = 28.0
+TOTAL_LLM_BUDGET_SECONDS = 20.0
 _BAD_JSON_RETRY_MIN_REMAINING_SECONDS = 3.0
 
 _RETRY_BACKOFF_SECONDS = 1.0
