@@ -122,6 +122,7 @@ export interface BriefField {
   unclear_quote?: string | null;
   section?: string | null;
   edited_by_user?: boolean;
+  approved_change?: boolean;
 }
 
 export interface ChecklistItem {
@@ -402,6 +403,9 @@ export interface SamplePreset {
 }
 
 export type ScopeClassification = "in_scope" | "new_item" | "changes_existing" | "unclear";
+export type ScopeReplyMode = "incremental" | "replace";
+export type ScopeApprovalDecision = "pending_approval" | "pending" | "approved" | "rejected";
+export type ScopeChangeLabel = "Added" | "Modified" | "Removed" | "Unchanged" | "Unclear change";
 export type ChangeImpactCategory =
   | "in_scope"
   | "new_requirement"
@@ -411,12 +415,16 @@ export type ChangeImpactCategory =
 
 export interface ScopeCheckItem {
   id: string;
+  requirement_id?: string | null;
   field: string;
   field_label: string;
   classification: ScopeClassification;
   change_category?: ChangeImpactCategory;
+  change_label?: ScopeChangeLabel;
   quote: string;
   quote_span: QuoteSpan;
+  quote_verified?: boolean;
+  needs_review?: boolean;
   related_brief_field: string | null;
   related_existing_value: string | null;
   previous_requirement?: string | null;
@@ -426,7 +434,7 @@ export interface ScopeCheckItem {
   deliverable_impact?: string;
   potential_risks?: string[];
   recommended_action?: string;
-  approval_status?: "pending_approval";
+  approval_status?: ScopeApprovalDecision;
   suggested_cost_impact?: string | null;
   suggested_timeline_impact?: string | null;
   affected_tasks?: string[];
@@ -437,6 +445,7 @@ export interface ScopeCheckItem {
 export interface ScopeCheckResponse {
   normalized_message: string;
   brief_version: string | null;
+  reply_mode?: ScopeReplyMode;
   items: ScopeCheckItem[];
   in_scope_count: number;
   new_item_count: number;
@@ -452,6 +461,20 @@ export interface ScopeCheckResponse {
 
 export type ApprovalStatus = "draft" | "approved" | "changes_requested" | "rejected";
 export type RequirementApprovalStatus = "pending" | "approved" | "rejected" | "needs_clarification";
+export type ScopeItemDecision = "pending" | "approved" | "rejected";
+
+export interface ScopeChangeApprovalRecord {
+  decision: ScopeItemDecision;
+  updatedAt: string;
+}
+
+export interface ScopeDecisionLogEntry {
+  itemId: string;
+  fieldLabel: string;
+  changeLabel: string;
+  decision: ScopeItemDecision;
+  timestamp: string;
+}
 
 export interface ApprovalRecord {
   id: string;
@@ -469,7 +492,10 @@ export interface ScopeChangeHistoryEntry {
   checkedAt: string;
   message: string;
   baselineVersion: string;
+  replyMode?: ScopeReplyMode;
   response: ScopeCheckResponse;
+  itemDecisions?: Record<string, ScopeChangeApprovalRecord>;
+  decisionLog?: ScopeDecisionLogEntry[];
 }
 
 export interface ProjectWorkspace {

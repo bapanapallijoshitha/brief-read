@@ -515,6 +515,8 @@ class AnalyzeResponse(BaseModel):
 
 
 ScopeClassification = Literal["in_scope", "new_item", "changes_existing", "unclear"]
+ScopeReplyMode = Literal["incremental", "replace"]
+ScopeApprovalDecision = Literal["pending_approval", "pending", "approved", "rejected"]
 ChangeImpactCategory = Literal[
     "in_scope",
     "new_requirement",
@@ -522,16 +524,21 @@ ChangeImpactCategory = Literal[
     "removed_requirement",
     "unclear_change",
 ]
+ScopeChangeLabel = Literal["Added", "Modified", "Removed", "Unchanged", "Unclear change"]
 
 
 class ScopeCheckItem(BaseModel):
     id: str
+    requirement_id: Optional[str] = None
     field: FieldName
     field_label: str
     classification: ScopeClassification
     change_category: ChangeImpactCategory = "new_requirement"
+    change_label: ScopeChangeLabel = "Added"
     quote: str
     quote_span: QuoteSpan
+    quote_verified: bool = True
+    needs_review: bool = False
     related_brief_field: Optional[str] = None
     related_existing_value: Optional[str] = None
     previous_requirement: Optional[str] = None
@@ -541,7 +548,7 @@ class ScopeCheckItem(BaseModel):
     deliverable_impact: str = ""
     potential_risks: List[str] = Field(default_factory=list)
     recommended_action: str = ""
-    approval_status: Literal["pending_approval"] = "pending_approval"
+    approval_status: ScopeApprovalDecision = "pending_approval"
     suggested_cost_impact: Optional[str] = None
     suggested_timeline_impact: Optional[str] = None
     affected_tasks: List[str] = Field(default_factory=list)
@@ -555,12 +562,15 @@ class ScopeCheckRequest(BaseModel):
     confirmed_brief: List[BriefField] = Field(default_factory=list)
     new_message: str = Field(..., min_length=1, max_length=MAX_REPLY_LENGTH)
     brief_version: Optional[str] = Field(default=None, max_length=64)
+    reply_mode: ScopeReplyMode = "incremental"
+    baseline_requirements: List[TraceabilityEntry] = Field(default_factory=list)
     use_llm: bool = False
 
 
 class ScopeCheckResponse(BaseModel):
     normalized_message: str
     brief_version: Optional[str] = None
+    reply_mode: ScopeReplyMode = "incremental"
     items: List[ScopeCheckItem] = Field(default_factory=list)
     in_scope_count: int = 0
     new_item_count: int = 0

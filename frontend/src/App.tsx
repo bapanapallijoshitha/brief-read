@@ -24,12 +24,14 @@ import {
 import {
   SAMPLE_PRESETS,
   analyzeRequestApi,
+  applyApprovedScopeChanges,
   computeVersionDiff,
   displayBriefFieldValue,
   formatBriefAsMarkdown,
   formatBriefAsText,
   formatChecklistAsText,
   formatQuestionsAsText,
+  isActionableScopeChange,
   recomputeApi,
   scopeCheckApi,
   type QuestionTone,
@@ -76,6 +78,8 @@ import type {
   ReviewItem,
   ScopeChangeHistoryEntry,
   ScopeCheckResponse,
+  ScopeItemDecision,
+  ScopeReplyMode,
 } from "./types";
 
 type TabId =
@@ -472,6 +476,9 @@ export default function App() {
     initialActiveProj.requirementApprovals ?? {}
   );
   const [scopeChanges, setScopeChanges] = useState<ScopeChangeHistoryEntry[]>(initialActiveProj.scopeChanges ?? []);
+  const [scopeReplyMode, setScopeReplyMode] = useState<ScopeReplyMode>(
+    initialActiveProj.scopeChanges?.[0]?.replyMode ?? "incremental"
+  );
   const [laterMessageText, setLaterMessageText] = useState("");
   const [scopeCheckLoading, setScopeCheckLoading] = useState(false);
   const [scopeCheckError, setScopeCheckError] = useState<string | null>(null);
@@ -1316,12 +1323,12 @@ export default function App() {
   }
 
   function handleRecordApprovalDecision(status: ApprovalStatus, reviewerName: string, note: string) {
-    if (!editableBrief.length) return;
+    if (!effectiveBrief.length) return;
     const nextVersionNum = approvalHistory.length + 1;
     const versionTag = `v${nextVersionNum}`;
     const decidedAt = new Date().toISOString();
     const scoreNow = analysis?.readiness.score ?? 0;
-    const snapshot = editableBrief.map((b) => ({ ...b, quotes: [...b.quotes] }));
+    const snapshot = effectiveBrief.map((b) => ({ ...b, quotes: [...b.quotes] }));
     const record: ApprovalRecord = {
       id: `appr-${Date.now()}`,
       version: versionTag,
@@ -1368,7 +1375,7 @@ export default function App() {
       setScopeCheckError("Paste a follow-up client message first.");
       return;
     }
-    const baseline = lockedBrief ? lockedBrief.brief : editableBrief;
+    const baseline = lockedBrief ? lockedBrief.brief : effectiveBrief;
     const baselineVer = lockedBrief ? lockedBrief.version : "current-draft";
     setScopeCheckLoading(true);
     setScopeCheckError(null);
@@ -1377,15 +1384,27 @@ export default function App() {
         confirmed_brief: baseline,
         new_message: trimmed,
         brief_version: baselineVer,
+        reply_mode: scopeReplyMode,
+        baseline_requirements: analysis?.traceability ?? [],
         use_llm: false,
       });
       setScopeCheckResult(res);
+      const initialDecisions: Record<string, { decision: ScopeItemDecision; updatedAt: string }> = {};
+      const nowIso = new Date().toISOString();
+      for (const sc of res.items || []) {
+        if (isActionableScopeChange(sc)) {
+          initialDecisions[sc.id] = { decision: "pending", updatedAt: nowIso };
+        }
+      }
       const historyEntry: ScopeChangeHistoryEntry = {
         id: `sc-${Date.now()}`,
-        checkedAt: new Date().toISOString(),
+        checkedAt: nowIso,
         message: trimmed,
         baselineVersion: baselineVer,
+        replyMode: scopeReplyMode,
         response: res,
+        itemDecisions: initialDecisions,
+        decisionLog: [],
       };
       setScopeChanges((prev) => [historyEntry, ...prev]);
     } catch (err) {
@@ -1395,11 +1414,45 @@ export default function App() {
     }
   }
 
+  function handleUpdateScopeItemDecision(
+    historyEntryId: string,
+    itemId: string,
+    decision: ScopeItemDecision
+  ) {
+    const nowIso = new Date().toISOString();
+    setScopeChanges((prev) =>
+      prev.map((entry) => {
+        if (entry.id !== historyEntryId) return entry;
+        const target = entry.response.items.find((it) => it.id === itemId);
+        const nextDecisions = {
+          ...(entry.itemDecisions ?? {}),
+          [itemId]: { decision, updatedAt: nowIso },
+        };
+        const nextLog = [
+          {
+            itemId,
+            fieldLabel: target?.field_label || "Scope item",
+            changeLabel: target?.change_label || "Change",
+            decision,
+            timestamp: nowIso,
+          },
+          ...(entry.decisionLog ?? []),
+        ].slice(0, 30);
+        return {
+          ...entry,
+          itemDecisions: nextDecisions,
+          decisionLog: nextLog,
+        };
+      })
+    );
+    showToast(`Scope change marked ${decision}`);
+  }
+
   function handleExportMarkdown() {
     if (!analysis) return;
     const snap: AnalyzeResponse = {
       ...analysis,
-      brief: editableBrief,
+      brief: effectiveBrief,
       checklist_confirmed: editableChecklist,
       questions: editableQuestions,
     };
@@ -1484,10 +1537,27 @@ export default function App() {
   const remainingCount = Math.max(0, editableQuestions.length - defaultCap);
   const hiddenQuestionsCount = Math.max(0, editableQuestions.length - visibleQuestions.length);
 
+  const effectiveBrief = useMemo(
+    () => applyApprovedScopeChanges(editableBrief, scopeChanges),
+    [editableBrief, scopeChanges]
+  );
+
+  const pendingScopeCount = useMemo(
+    () =>
+      scopeChanges.reduce((acc, entry) => {
+        const actionable = (entry.response.items || []).filter(isActionableScopeChange);
+        return (
+          acc +
+          actionable.filter((it) => (entry.itemDecisions?.[it.id]?.decision ?? "pending") === "pending").length
+        );
+      }, 0),
+    [scopeChanges]
+  );
+
   const currentSnapshot: AnalyzeResponse | null = analysis
     ? {
         ...analysis,
-        brief: editableBrief,
+        brief: effectiveBrief,
         checklist_confirmed: editableChecklist,
         questions: editableQuestions,
       }
@@ -2457,7 +2527,7 @@ export default function App() {
                     { id: "risk", label: "Risk", count: analysis.risk_report?.items.length ?? 0 },
                     { id: "approval", label: "Approval" },
                     { id: "versions", label: "Versions", count: versions.length },
-                    { id: "scope", label: "Scope", count: scopeChanges.length },
+                    { id: "scope", label: "Scope", count: pendingScopeCount > 0 ? pendingScopeCount : scopeChanges.length },
                     {
                       id: "checklist",
                       label: "Checklist",
@@ -3214,15 +3284,15 @@ export default function App() {
                       "revisions",
                       "definition_of_done",
                     ];
-                    const coreBrief = editableBrief.filter((bf) => coreFields.includes(bf.field));
+                    const coreBrief = effectiveBrief.filter((bf) => coreFields.includes(bf.field));
                     const confirmedCoreCnt = coreBrief.filter((bf) => bf.status === "confirmed" && bf.value.trim()).length;
                     const unclearCoreCnt = coreBrief.filter((bf) => bf.status !== "confirmed" && Boolean(bf.unclear_hint)).length;
                     const missingCoreCnt = Math.max(0, 9 - confirmedCoreCnt - unclearCoreCnt);
-                    const confirmedSummary = editableBrief
+                    const confirmedSummary = effectiveBrief
                       .filter((bf) => bf.status === "confirmed" && bf.value.trim() && bf.field !== "about_client")
                       .map((bf) => `${bf.label}: ${bf.value.trim()}`)
                       .join(" · ");
-                    const aboutClientFields = editableBrief.filter((bf) => bf.field === "about_client" || bf.field === "target_audience");
+                    const aboutClientFields = effectiveBrief.filter((bf) => bf.field === "about_client" || bf.field === "target_audience");
                     const openFields = coreBrief.filter((bf) => !(bf.status === "confirmed" && bf.value.trim()));
 
                     const briefGroups = [
@@ -3306,7 +3376,7 @@ export default function App() {
                         )}
 
                         {briefGroups.map((grp) => {
-                          const groupFields = editableBrief.filter((bf) => grp.fields.includes(bf.field));
+                          const groupFields = effectiveBrief.filter((bf) => grp.fields.includes(bf.field));
                           if (groupFields.length === 0) return null;
                           return (
                             <div key={grp.title} className="brief-section-block">
@@ -3421,7 +3491,7 @@ export default function App() {
                     approvalHistory={approvalHistory}
                     traceabilityEntries={analysis.traceability ?? []}
                     requirementApprovals={requirementApprovals}
-                    currentBrief={editableBrief}
+                    currentBrief={effectiveBrief}
                     readinessScore={analysis.readiness.score}
                     onRecordDecision={handleRecordApprovalDecision}
                     onUpdateRequirementApproval={(reqId, nextSt) => {
@@ -3508,11 +3578,14 @@ export default function App() {
                     baselineVersion={lockedBrief ? lockedBrief.version : "current-draft"}
                     laterMessageText={laterMessageText}
                     onChangeLaterMessage={setLaterMessageText}
+                    replyMode={scopeReplyMode}
+                    onChangeReplyMode={setScopeReplyMode}
                     scopeCheckLoading={scopeCheckLoading}
                     scopeCheckError={scopeCheckError}
                     latestResult={scopeCheckResult}
                     scopeHistory={scopeChanges}
                     onRunScopeCheck={() => void handleRunScopeCheck()}
+                    onUpdateItemDecision={handleUpdateScopeItemDecision}
                   />
                 </div>
 
@@ -3655,9 +3728,9 @@ export default function App() {
                 </tr>
               </thead>
               <tbody>
-                {editableBrief.map((bf) => (
+                {effectiveBrief.map((bf) => (
                   <tr key={bf.field}>
-                    <td>{bf.label}</td>
+                    <td>{bf.label}{bf.approved_change ? " (approved change)" : ""}</td>
                     <td>{displayBriefFieldValue(bf)}</td>
                     <td>{bf.status === "confirmed" ? "Confirmed" : "To be confirmed"}</td>
                   </tr>
@@ -4088,6 +4161,7 @@ function BriefDocumentFieldRow({
       <div className="brief-field-head">
         <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
           <strong style={{ fontSize: "var(--fs-14)" }}>{field.label}</strong>
+          {field.approved_change && <Badge tone="brand">approved change</Badge>}
           {field.edited_by_user && <Badge tone="changed">edited by you</Badge>}
         </div>
         {!isEditing && (

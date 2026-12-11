@@ -10,8 +10,11 @@ import type {
   RiskReport,
   ScopeChangeHistoryEntry,
   ScopeCheckResponse,
+  ScopeItemDecision,
+  ScopeReplyMode,
   TraceabilityEntry,
 } from "../types";
+import { buildApprovalRequestMessage, isActionableScopeChange } from "../api";
 import { CopyButton } from "./CopyButton";
 import { Badge, Button, Chip, StatusBadge } from "./ui";
 
@@ -607,22 +610,37 @@ export function ScopeChangeManagementPanel({
   baselineVersion,
   laterMessageText,
   onChangeLaterMessage,
+  replyMode,
+  onChangeReplyMode,
   scopeCheckLoading,
   scopeCheckError,
   latestResult,
   scopeHistory,
   onRunScopeCheck,
+  onUpdateItemDecision,
 }: {
   hasApprovedBaseline: boolean;
   baselineVersion: string;
   laterMessageText: string;
   onChangeLaterMessage: (v: string) => void;
+  replyMode: ScopeReplyMode;
+  onChangeReplyMode: (mode: ScopeReplyMode) => void;
   scopeCheckLoading: boolean;
   scopeCheckError: string | null;
   latestResult: ScopeCheckResponse | null;
   scopeHistory: ScopeChangeHistoryEntry[];
   onRunScopeCheck: () => void;
+  onUpdateItemDecision: (historyEntryId: string, itemId: string, decision: ScopeItemDecision) => void;
 }) {
+  const activeEntry = scopeHistory.find((h) => h.response === latestResult) ?? scopeHistory[0];
+  const pendingCount = scopeHistory.reduce((acc, entry) => {
+    const actionable = (entry.response.items || []).filter(isActionableScopeChange);
+    return (
+      acc +
+      actionable.filter((it) => (entry.itemDecisions?.[it.id]?.decision ?? "pending") === "pending").length
+    );
+  }, 0);
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
       <div className="readiness-card" style={{ marginTop: 0 }}>
@@ -631,9 +649,14 @@ export function ScopeChangeManagementPanel({
             <Lock size={16} aria-hidden="true" />
             <h3 style={{ margin: 0, fontSize: "var(--fs-16)" }}>Scope Change Management</h3>
           </div>
-          <Badge tone={hasApprovedBaseline ? "brand" : "changed"}>
-            {hasApprovedBaseline ? `Approved Baseline: ${baselineVersion}` : "Comparing vs unapproved draft"}
-          </Badge>
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            {pendingCount > 0 && (
+              <Badge tone="changed">{pendingCount} Pending decision{pendingCount === 1 ? "" : "s"}</Badge>
+            )}
+            <Badge tone={hasApprovedBaseline ? "brand" : "changed"}>
+              {hasApprovedBaseline ? `Approved Baseline: ${baselineVersion}` : "Comparing vs unapproved draft"}
+            </Badge>
+          </div>
         </div>
         {!hasApprovedBaseline && (
           <p style={{ margin: "6px 0 0", fontSize: "var(--fs-12)", color: "var(--needs-check-text)" }}>
@@ -646,13 +669,52 @@ export function ScopeChangeManagementPanel({
         <label htmlFor="scope-later-msg" style={{ fontSize: "var(--fs-14)", fontWeight: 700 }}>
           Check a follow-up client message against {baselineVersion}
         </label>
+
+        <fieldset style={{ border: "none", padding: 0, margin: "8px 0 0" }}>
+          <legend style={{ fontSize: "var(--fs-12)", fontWeight: 700, color: "var(--text-secondary)", marginBottom: "4px" }}>
+            How does this client reply relate to the baseline?
+          </legend>
+          <div className="reply-mode-group">
+            <label className={`reply-mode-option ${replyMode === "incremental" ? "is-selected" : ""}`}>
+              <span style={{ display: "flex", alignItems: "center", gap: "6px", fontWeight: 700, fontSize: "var(--fs-14)" }}>
+                <input
+                  type="radio"
+                  name="scope-reply-mode"
+                  value="incremental"
+                  checked={replyMode === "incremental"}
+                  onChange={() => onChangeReplyMode("incremental")}
+                />
+                <span>Adds to the original</span>
+              </span>
+              <span style={{ fontSize: "var(--fs-12)", color: "var(--text-secondary)", paddingLeft: "20px" }}>
+                Incremental reply: unmentioned baseline items stay Unchanged unless explicitly removed.
+              </span>
+            </label>
+            <label className={`reply-mode-option ${replyMode === "replace" ? "is-selected" : ""}`}>
+              <span style={{ display: "flex", alignItems: "center", gap: "6px", fontWeight: 700, fontSize: "var(--fs-14)" }}>
+                <input
+                  type="radio"
+                  name="scope-reply-mode"
+                  value="replace"
+                  checked={replyMode === "replace"}
+                  onChange={() => onChangeReplyMode("replace")}
+                />
+                <span>Replaces the full scope</span>
+              </span>
+              <span style={{ fontSize: "var(--fs-12)", color: "var(--text-secondary)", paddingLeft: "20px" }}>
+                Full replacement: baseline items missing from this reply are flagged Removed for your review.
+              </span>
+            </label>
+          </div>
+        </fieldset>
+
         <textarea
           id="scope-later-msg"
           rows={3}
           aria-label="Later client message for scope check"
           className="ui-textarea"
           style={{ marginTop: "8px" }}
-          placeholder="Paste a later client request or change note (e.g. 'Also add a blog and make it 8 pages because we added new services')..."
+          placeholder="Paste a later client request or change note (e.g. 'Also add a FAQ page and move deadline to 10 days')..."
           value={laterMessageText}
           onChange={(e) => onChangeLaterMessage(e.target.value)}
         />
@@ -677,15 +739,18 @@ export function ScopeChangeManagementPanel({
           <div style={{ marginTop: "12px" }}>
             {latestResult.scope_expansion_detected && (
               <div className="notice-banner notice-warning" role="status" style={{ marginBottom: "10px" }}>
-                <strong>Scope expansion detected:</strong> Client added or expanded requirements beyond the agreed baseline. Approval is marked <em>Pending approval</em> until confirmed.
+                <strong>Scope change detected:</strong> Review pending items below. Approved changes update the Brief; Pending and Rejected stay in history only.
               </div>
             )}
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "8px" }}>
               <Badge tone="brand">Added: {latestResult.new_item_count}</Badge>
               <Badge tone="changed">Modified: {latestResult.changes_existing_count}</Badge>
               <Badge tone="changed">Removed: {latestResult.removed_count ?? 0}</Badge>
-              <Badge>Unchanged / In scope: {latestResult.in_scope_count}</Badge>
+              <Badge>Unchanged: {latestResult.in_scope_count}</Badge>
               <Badge>Unclear: {latestResult.unclear_count}</Badge>
+              <Badge>
+                Mode: {latestResult.reply_mode === "replace" ? "Replaces the full scope" : "Adds to the original"}
+              </Badge>
             </div>
             {latestResult.overall_impact_summary && (
               <p style={{ margin: "0 0 8px", fontSize: "var(--fs-14)", fontWeight: 700 }}>
@@ -699,63 +764,110 @@ export function ScopeChangeManagementPanel({
                 <table className="diff-table" aria-label="Scope change impact analysis">
                   <thead>
                     <tr>
-                      <th scope="col">Type &amp; Approval Status</th>
-                      <th scope="col">Previous → Updated Requirement</th>
-                      <th scope="col">Deliverable Impact &amp; Potential Risks</th>
-                      <th scope="col">Recommended Action &amp; Estimates</th>
+                      <th scope="col">Label &amp; ID</th>
+                      <th scope="col">Change &amp; Supporting Quote</th>
+                      <th scope="col">Impact Notes (estimate)</th>
+                      <th scope="col">Decision &amp; Request</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {latestResult.items.map((sc) => (
-                      <tr key={sc.id} className={sc.classification !== "in_scope" ? "diff-row-changed" : ""}>
-                        <td>
-                          <Badge tone="brand">{(sc.change_category || sc.classification).replace(/_/g, " ")}</Badge>
-                          <div style={{ marginTop: "4px" }}>
-                            <strong>{sc.field_label}</strong>
-                          </div>
-                          <div style={{ marginTop: "4px" }}>
-                            <span className="severity-pill severity-warning">
-                              {sc.classification === "in_scope" ? "Approved baseline" : "Pending approval"}
-                            </span>
-                          </div>
-                        </td>
-                        <td>
-                          <div><code>“{sc.quote}”</code></div>
-                          <div style={{ marginTop: "3px" }}>{sc.exact_change || sc.suggested_response}</div>
-                          {sc.change_reason && (
-                            <div style={{ color: "var(--text-muted)", marginTop: "2px" }}>
-                              Reason: {sc.change_reason}
+                    {latestResult.items.map((sc) => {
+                      const label =
+                        sc.change_label ||
+                        (sc.change_category === "new_requirement"
+                          ? "Added"
+                          : sc.change_category === "modified_requirement"
+                            ? "Modified"
+                            : sc.change_category === "removed_requirement"
+                              ? "Removed"
+                              : sc.change_category === "unclear_change"
+                                ? "Unclear change"
+                                : "Unchanged");
+                      const actionable = isActionableScopeChange(sc);
+                      const curDecision: ScopeItemDecision = activeEntry?.itemDecisions?.[sc.id]?.decision ?? "pending";
+                      return (
+                        <tr key={sc.id} className={actionable ? "diff-row-changed" : ""}>
+                          <td>
+                            <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", alignItems: "center" }}>
+                              <Badge tone={actionable ? "brand" : "neutral"}>{label}</Badge>
+                              {sc.requirement_id && <Badge>{sc.requirement_id}</Badge>}
+                              {sc.needs_review && label === "Removed" && (
+                                <Badge tone="changed">needs your review</Badge>
+                              )}
                             </div>
-                          )}
-                        </td>
-                        <td>
-                          <div>{sc.deliverable_impact || sc.suggested_response}</div>
-                          {sc.potential_risks && sc.potential_risks.length > 0 && (
-                            <div style={{ marginTop: "3px", color: "var(--missing-text)" }}>
-                              Risks: {sc.potential_risks.join(" ")}
+                            <div style={{ marginTop: "4px" }}>
+                              <strong>{sc.field_label}</strong>
                             </div>
-                          )}
-                          {sc.affected_tasks && sc.affected_tasks.length > 0 && (
-                            <div style={{ marginTop: "3px", color: "var(--text-secondary)" }}>
-                              Tasks: {sc.affected_tasks.join(", ")}
+                          </td>
+                          <td>
+                            {sc.quote_verified !== false ? (
+                              <div>
+                                Quote: <code>“{sc.quote}”</code>
+                              </div>
+                            ) : (
+                              <div style={{ fontSize: "var(--fs-12)", color: "var(--needs-check-text)" }}>
+                                Baseline item omitted from replacement message: <strong>“{sc.previous_requirement || sc.quote}”</strong>
+                              </div>
+                            )}
+                            {label === "Modified" && sc.previous_requirement && (
+                              <div style={{ marginTop: "4px", display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                                <del className="diff-del">{sc.previous_requirement}</del>
+                                <span aria-hidden="true">→</span>
+                                <mark className="diff-add">{sc.updated_requirement || sc.quote}</mark>
+                              </div>
+                            )}
+                            {label === "Removed" && sc.previous_requirement && (
+                              <div style={{ marginTop: "4px" }}>
+                                <del className="diff-del">{sc.previous_requirement}</del>
+                              </div>
+                            )}
+                            <div style={{ marginTop: "3px", fontSize: "var(--fs-12)" }}>
+                              {sc.exact_change || sc.suggested_response}
                             </div>
-                          )}
-                        </td>
-                        <td>
-                          {sc.recommended_action && (
-                            <div style={{ fontWeight: 600 }}>{sc.recommended_action}</div>
-                          )}
-                          {sc.suggested_cost_impact && (
-                            <div style={{ marginTop: "3px" }}>{sc.suggested_cost_impact}</div>
-                          )}
-                          {sc.suggested_timeline_impact && (
-                            <div style={{ marginTop: "2px", color: "var(--text-muted)" }}>
-                              {sc.suggested_timeline_impact}
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td>
+                            <div>{sc.deliverable_impact || sc.suggested_response}</div>
+                            {sc.suggested_cost_impact && (
+                              <div style={{ marginTop: "3px", fontSize: "var(--fs-12)" }}>{sc.suggested_cost_impact}</div>
+                            )}
+                            {sc.suggested_timeline_impact && (
+                              <div style={{ marginTop: "2px", fontSize: "var(--fs-12)", color: "var(--text-muted)" }}>
+                                {sc.suggested_timeline_impact}
+                              </div>
+                            )}
+                          </td>
+                          <td>
+                            {!actionable ? (
+                              <span className="severity-pill severity-info">In scope (Unchanged)</span>
+                            ) : (
+                              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                                <div style={{ display: "flex", gap: "4px", flexWrap: "wrap" }} role="group" aria-label={`Decision for ${sc.field_label}`}>
+                                  {(["pending", "approved", "rejected"] as const).map((dec) => (
+                                    <Button
+                                      key={dec}
+                                      size="sm"
+                                      variant={curDecision === dec ? "primary" : "secondary"}
+                                      aria-pressed={curDecision === dec}
+                                      onClick={() => activeEntry && onUpdateItemDecision(activeEntry.id, sc.id, dec)}
+                                    >
+                                      {dec === "pending" ? "Pending" : dec === "approved" ? "Approved" : "Rejected"}
+                                    </Button>
+                                  ))}
+                                </div>
+                                {curDecision === "pending" && (
+                                  <CopyButton
+                                    size="sm"
+                                    variant="ghost"
+                                    label="Copy approval request"
+                                    getText={() => buildApprovalRequestMessage(sc)}
+                                  />
+                                )}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -787,13 +899,50 @@ export function ScopeChangeManagementPanel({
           <h4 style={{ margin: "0 0 8px", fontSize: "var(--fs-14)" }}>
             Complete Change History ({scopeHistory.length})
           </h4>
-          <ul style={{ margin: 0, paddingLeft: "18px", fontSize: "var(--fs-12)", display: "flex", flexDirection: "column", gap: "6px" }}>
-            {[...scopeHistory].reverse().map((entry) => (
-              <li key={entry.id}>
-                <strong>{new Date(entry.checkedAt).toLocaleString()}</strong> ({entry.baselineVersion}):{" "}
-                {entry.response.overall_impact_summary || entry.response.suggested_reply}
-              </li>
-            ))}
+          <ul style={{ margin: 0, paddingLeft: "18px", fontSize: "var(--fs-12)", display: "flex", flexDirection: "column", gap: "8px" }}>
+            {scopeHistory.map((entry) => {
+              const modeTxt = entry.replyMode === "replace" ? "Replaces the full scope" : "Adds to the original";
+              return (
+                <li key={entry.id}>
+                  <div>
+                    <strong>{new Date(entry.checkedAt).toLocaleString()}</strong> · {modeTxt} · {entry.baselineVersion}:{" "}
+                    {entry.response.overall_impact_summary || entry.response.suggested_reply}
+                  </div>
+                  {(entry.response.items || []).length > 0 && (
+                    <ul style={{ margin: "4px 0 0", paddingLeft: "16px", display: "flex", flexDirection: "column", gap: "3px" }}>
+                      {entry.response.items.map((it) => {
+                        const dec = entry.itemDecisions?.[it.id]?.decision ?? (isActionableScopeChange(it) ? "pending" : "approved");
+                        const decAt = entry.itemDecisions?.[it.id]?.updatedAt;
+                        const lbl = it.change_label || it.classification;
+                        return (
+                          <li key={it.id}>
+                            <strong>[{lbl}]</strong> {it.field_label}:{" "}
+                            {it.previous_requirement ? (
+                              <>
+                                <del>{it.previous_requirement}</del> → <strong>{it.updated_requirement || "Removed"}</strong>
+                              </>
+                            ) : (
+                              <span>{it.updated_requirement || it.quote}</span>
+                            )}{" "}
+                            · Status: <strong>{isActionableScopeChange(it) ? dec.toUpperCase() : "UNCHANGED"}</strong>
+                            {decAt ? ` (${new Date(decAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})` : ""}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  {entry.decisionLog && entry.decisionLog.length > 0 && (
+                    <div style={{ marginTop: "4px", color: "var(--text-muted)" }}>
+                      Status updates:{" "}
+                      {entry.decisionLog
+                        .slice(0, 4)
+                        .map((d) => `${d.fieldLabel} -> ${d.decision} (${new Date(d.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`)
+                        .join(" · ")}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}

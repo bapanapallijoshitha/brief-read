@@ -1532,6 +1532,45 @@ textarea {
   color: var(--missing-text);
 }
 
+.diff-del {
+  background: var(--missing-bg);
+  color: var(--missing-text);
+  text-decoration: line-through;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.diff-add {
+  background: var(--confirmed-bg);
+  color: var(--confirmed-text);
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-weight: 700;
+}
+
+.reply-mode-group {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--sp-2);
+  margin: var(--sp-2) 0;
+}
+
+.reply-mode-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  background: var(--surface-page);
+  cursor: pointer;
+}
+
+.reply-mode-option.is-selected {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
 .quote-hl.hl-red_flag mark,
 .quote-hl.hl-has-red-flag mark {
   background: var(--missing-bg);

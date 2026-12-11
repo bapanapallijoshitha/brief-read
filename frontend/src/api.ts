@@ -5,7 +5,11 @@ import type {
   QuestionItem,
   ReviewItem,
   SamplePreset,
+  ScopeChangeHistoryEntry,
+  ScopeCheckItem,
   ScopeCheckResponse,
+  ScopeReplyMode,
+  TraceabilityEntry,
   VersionDiffRow,
 } from "./types";
 
@@ -208,6 +212,8 @@ export async function scopeCheckApi(params: {
   confirmed_brief: BriefField[];
   new_message: string;
   brief_version?: string | null;
+  reply_mode?: ScopeReplyMode;
+  baseline_requirements?: TraceabilityEntry[];
   use_llm?: boolean;
 }): Promise<ScopeCheckResponse> {
   const res = await fetchWithTimeout(`${API_BASE}/api/v1/scope-check`, {
@@ -219,6 +225,122 @@ export async function scopeCheckApi(params: {
     throw await parseApiError(res, "Scope check failed");
   }
   return res.json();
+}
+
+export function isActionableScopeChange(item: ScopeCheckItem): boolean {
+  const lbl = item.change_label || item.change_category || item.classification;
+  return lbl !== "Unchanged" && lbl !== "in_scope";
+}
+
+export function buildApprovalRequestMessage(item: ScopeCheckItem): string {
+  const cat = item.change_category || "new_requirement";
+  if (cat === "modified_requirement") {
+    return `This reply changes ${item.field_label} from "${item.previous_requirement || "previous"}" to "${item.updated_requirement || item.quote}", which may affect timeline/budget (estimate). Please confirm before I proceed.`;
+  }
+  if (cat === "removed_requirement") {
+    return `This reply asks to remove "${item.previous_requirement || item.quote}" (${item.field_label}), which may affect deliverables/timeline (estimate). Please confirm before I remove it.`;
+  }
+  if (cat === "unclear_change") {
+    return `Your reply mentions "${item.quote}" for ${item.field_label}, which may affect timeline/budget (estimate). Could you confirm exact specifics before I proceed?`;
+  }
+  return `This reply adds "${item.quote}" (${item.field_label}), which may affect timeline/budget (estimate). Please confirm before I proceed.`;
+}
+
+export function applyApprovedScopeChanges(
+  baseBrief: BriefField[],
+  scopeHistory: ScopeChangeHistoryEntry[]
+): BriefField[] {
+  if (!baseBrief.length || !scopeHistory.length) return baseBrief;
+  const result: BriefField[] = baseBrief.map((f) => ({ ...f, quotes: [...f.quotes] }));
+  const chronological = [...scopeHistory].reverse();
+
+  for (const entry of chronological) {
+    for (const sc of entry.response.items || []) {
+      if (!isActionableScopeChange(sc)) continue;
+      const decision = entry.itemDecisions?.[sc.id]?.decision ?? "pending";
+      if (decision !== "approved") continue;
+
+      const idx = result.findIndex((f) => f.field === sc.field);
+      const multiValue = sc.field === "features" || sc.field === "integrations" || sc.field === "project_type";
+      const cat = sc.change_category || "new_requirement";
+
+      if (cat === "removed_requirement") {
+        if (idx === -1) continue;
+        const target = result[idx];
+        const remPhrase = (sc.previous_requirement || sc.quote || "").trim().toLowerCase();
+        if (multiValue && target.value.trim()) {
+          const parts = target.value
+            .split(";")
+            .map((p) => p.trim())
+            .filter(Boolean)
+            .filter((p) => !p.toLowerCase().includes(remPhrase) && !remPhrase.includes(p.toLowerCase()));
+          if (parts.length > 0) {
+            result[idx] = {
+              ...target,
+              value: parts.join("; "),
+              status: "confirmed",
+              approved_change: true,
+            };
+          } else {
+            result[idx] = {
+              ...target,
+              value: "",
+              status: "to_be_confirmed",
+              unclear_hint: "Removed by approved scope change",
+              approved_change: true,
+            };
+          }
+        } else {
+          result[idx] = {
+            ...target,
+            value: "",
+            status: "to_be_confirmed",
+            unclear_hint: "Removed by approved scope change",
+            approved_change: true,
+          };
+        }
+        continue;
+      }
+
+      const newVal = (sc.updated_requirement || sc.quote || "").trim();
+      if (!newVal) continue;
+
+      if (idx === -1) {
+        result.push({
+          field: sc.field,
+          label: sc.field_label,
+          value: newVal,
+          status: "confirmed",
+          quotes: sc.quote_verified === false ? [] : [newVal],
+          section: "scope",
+          approved_change: true,
+        });
+      } else {
+        const cur = result[idx];
+        if (cat === "new_requirement" && multiValue && cur.value.trim()) {
+          const existsAlready = cur.value.toLowerCase().includes(newVal.toLowerCase());
+          result[idx] = {
+            ...cur,
+            value: existsAlready ? cur.value : `${cur.value}; ${newVal}`,
+            status: "confirmed",
+            quotes: sc.quote_verified === false ? cur.quotes : [...cur.quotes, newVal],
+            unclear_hint: null,
+            approved_change: true,
+          };
+        } else {
+          result[idx] = {
+            ...cur,
+            value: newVal,
+            status: "confirmed",
+            quotes: sc.quote_verified === false ? cur.quotes : [newVal],
+            unclear_hint: null,
+            approved_change: true,
+          };
+        }
+      }
+    }
+  }
+  return result;
 }
 
 export function displayBriefFieldValue(field: BriefField): string {
@@ -246,8 +368,9 @@ export function formatBriefAsText(analysis: AnalyzeResponse): string {
   for (const field of analysis.brief) {
     const val = displayBriefFieldValue(field);
     const normTag = field.normalized_display ? ` [Normalized: ${field.normalized_display}]` : "";
+    const approvedTag = field.approved_change ? " (approved change)" : "";
     const editedTag = field.edited_by_user ? " (edited by you)" : "";
-    lines.push(`${field.label}: ${val}${normTag}${editedTag}`);
+    lines.push(`${field.label}: ${val}${normTag}${approvedTag}${editedTag}`);
   }
   if (analysis.conflicts.length > 0) {
     lines.push("", "POSSIBLE CONFLICTS TO RESOLVE:");
@@ -318,7 +441,11 @@ export function formatBriefAsMarkdown(
     "| --- | --- | --- |",
   ];
   for (const f of analysis.brief) {
-    const statusText = f.status === "confirmed" ? "Confirmed" : "To be confirmed";
+    const statusText = f.approved_change
+      ? "Confirmed (approved change)"
+      : f.status === "confirmed"
+        ? "Confirmed"
+        : "To be confirmed";
     const val = displayBriefFieldValue(f);
     const normTag = f.normalized_display ? ` *(Normalized: ${f.normalized_display})*` : "";
     lines.push(`| ${f.label} | ${val.replace(/\|/g, "\\|")}${normTag} | ${statusText} |`);

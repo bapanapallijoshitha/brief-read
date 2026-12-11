@@ -2947,6 +2947,118 @@ def test_stage2_stable_requirement_ids_across_edits_and_replies():
     assert recomp_tr[react_after.id] == after_tr_by_item[react_after.id]
 
 
+def test_stage1_scope_change_incremental_replace_modified_removed_estimates():
+    base = analyze_request(
+        AnalyzeRequest(
+            request_text=(
+                "Build a 5-page website with contact form and blog, budget $1,500, "
+                "launch in 2 weeks."
+            ),
+            use_llm=False,
+        )
+    )
+    brief_payload = [bf.model_dump() for bf in base.brief]
+    tr_payload = [tr.model_dump() for tr in base.traceability]
+    deadline_tr = next(t for t in base.traceability if t.field == "deadline")
+    pages_tr = next(t for t in base.traceability if t.field == "pages_or_scope")
+
+    # 1. Incremental reply adding one page -> FAQ added, others Unchanged/unmentioned, none Removed
+    r_inc_add = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": brief_payload,
+            "baseline_requirements": tr_payload,
+            "new_message": "Keep the 5-page website and please add a FAQ page.",
+            "brief_version": "v1",
+            "reply_mode": "incremental",
+        },
+    )
+    assert r_inc_add.status_code == 200
+    d_add = r_inc_add.json()
+    assert d_add["reply_mode"] == "incremental"
+    assert d_add["removed_count"] == 0
+    assert any(it["change_label"] == "Added" and "faq" in it["quote"].lower() for it in d_add["items"])
+    assert any(it["change_label"] == "Unchanged" and it["requirement_id"] == pages_tr.req_code for it in d_add["items"])
+    for it in d_add["items"]:
+        if it["change_label"] in ("Added", "Modified", "Removed"):
+            assert "estimate" in (it["suggested_cost_impact"] or "").lower()
+            assert "estimate" in (it["suggested_timeline_impact"] or "").lower()
+
+    # 2. Incremental reply with explicit removal -> only that item Removed
+    r_inc_rem = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": brief_payload,
+            "baseline_requirements": tr_payload,
+            "new_message": "Remove the blog from scope now.",
+            "brief_version": "v1",
+            "reply_mode": "incremental",
+        },
+    )
+    assert r_inc_rem.status_code == 200
+    d_rem = r_inc_rem.json()
+    assert d_rem["removed_count"] == 1
+    assert d_rem["items"][0]["change_label"] == "Removed"
+    assert "blog" in d_rem["items"][0]["quote"].lower()
+
+    # 3. Full replacement scope omitting baseline deliverables -> Removed + needs_review=True
+    r_rep = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": brief_payload,
+            "baseline_requirements": tr_payload,
+            "new_message": "Just a 5-page website with contact form, launch in 2 weeks.",
+            "brief_version": "v1",
+            "reply_mode": "replace",
+        },
+    )
+    assert r_rep.status_code == 200
+    d_rep = r_rep.json()
+    assert d_rep["reply_mode"] == "replace"
+    assert d_rep["removed_count"] >= 2  # omitted blog + budget ($1,500) + website
+    rem_items = [it for it in d_rep["items"] if it["change_label"] == "Removed"]
+    assert all(it["needs_review"] is True for it in rem_items)
+    assert any("blog" in (it["previous_requirement"] or "").lower() for it in rem_items)
+
+    # 4. Modified deadline -> stores old and new values & keeps stable REQ ID
+    r_mod = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": brief_payload,
+            "baseline_requirements": tr_payload,
+            "new_message": "We need to launch within 10 days instead.",
+            "brief_version": "v1",
+            "reply_mode": "incremental",
+        },
+    )
+    assert r_mod.status_code == 200
+    d_mod = r_mod.json()
+    mod_dl = next(it for it in d_mod["items"] if it["field"] == "deadline")
+    assert mod_dl["change_label"] == "Modified"
+    assert mod_dl["requirement_id"] == deadline_tr.req_code
+    assert mod_dl["previous_requirement"] == "in 2 weeks"
+    assert mod_dl["updated_requirement"] == "within 10 days"
+    assert "estimate" in (mod_dl["suggested_timeline_impact"] or "").lower()
+
+    # 5. No-change reply -> zero expansion, all unchanged/no changes
+    r_no_chg = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": brief_payload,
+            "baseline_requirements": tr_payload,
+            "new_message": "Sounds great, keeping the 5-page website and $1,500 budget as agreed.",
+            "brief_version": "v1",
+            "reply_mode": "incremental",
+        },
+    )
+    assert r_no_chg.status_code == 200
+    d_nc = r_no_chg.json()
+    assert d_nc["scope_expansion_detected"] is False
+    assert d_nc["new_item_count"] == 0 and d_nc["changes_existing_count"] == 0 and d_nc["removed_count"] == 0
+    assert all(it["change_label"] == "Unchanged" for it in d_nc["items"])
+
+
+
 
 
 
