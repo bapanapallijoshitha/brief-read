@@ -1,7 +1,7 @@
-import { useState } from "react";
-import { Archive, ArchiveRestore, CheckCircle2, FolderOpen, FolderPlus, Pencil, Trash2 } from "lucide-react";
+import { useRef, useState } from "react";
+import { Archive, ArchiveRestore, CheckCircle2, Download, FolderOpen, FolderPlus, Pencil, Trash2, Upload } from "lucide-react";
 import type { ApprovalStatus, ProjectWorkspace } from "../types";
-import { Badge, Button, Card } from "./ui";
+import { Badge, Button, Card, Dialog } from "./ui";
 
 const APPROVAL_LABEL: Record<ApprovalStatus, string> = {
   draft: "Draft (Pending approval)",
@@ -13,21 +13,29 @@ const APPROVAL_LABEL: Record<ApprovalStatus, string> = {
 interface ProjectDashboardProps {
   projects: ProjectWorkspace[];
   activeProjectId: string;
+  storageWarning?: string | null;
+  importError?: string | null;
   onSelectProject: (id: string) => void;
   onCreateProject: (name: string, clientName: string) => void;
   onRenameProject: (id: string, name: string, clientName: string) => void;
   onToggleArchive: (id: string) => void;
   onDeleteProject: (id: string) => void;
+  onExportAllJson: () => void;
+  onImportJsonFile: (file: File) => void;
 }
 
 export function ProjectDashboard({
   projects,
   activeProjectId,
+  storageWarning,
+  importError,
   onSelectProject,
   onCreateProject,
   onRenameProject,
   onToggleArchive,
   onDeleteProject,
+  onExportAllJson,
+  onImportJsonFile,
 }: ProjectDashboardProps) {
   const [newName, setNewName] = useState("");
   const [newClient, setNewClient] = useState("");
@@ -35,6 +43,8 @@ export function ProjectDashboard({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editClient, setEditClient] = useState("");
+  const [confirmDeleteProj, setConfirmDeleteProj] = useState<ProjectWorkspace | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeProjects = projects.filter((p) => !p.archived);
   const archivedProjects = projects.filter((p) => p.archived);
@@ -47,10 +57,34 @@ export function ProjectDashboard({
           <div>
             <h2 style={{ margin: 0, fontSize: "var(--fs-20)" }}>Project Workspaces Dashboard</h2>
             <p style={{ margin: "4px 0 0", fontSize: "var(--fs-14)", color: "var(--text-secondary)" }}>
-              Each project keeps its own client request, traceability, risk report, approvals, and scope history in isolated browser storage.
+              Saved in this browser only. Not synced across devices and can be cleared by your browser. Export a backup regularly.
             </p>
           </div>
           <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+            <Button variant="secondary" size="sm" onClick={onExportAllJson}>
+              <Download size={14} aria-hidden="true" />
+              <span>Export all projects (JSON)</span>
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload size={14} aria-hidden="true" />
+              <span>Import projects (JSON)</span>
+            </Button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              aria-label="Import BriefReady projects JSON file"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) onImportJsonFile(file);
+                e.target.value = "";
+              }}
+            />
             <Badge tone="brand">{activeProjects.length} Active</Badge>
             {archivedProjects.length > 0 && (
               <Button variant="ghost" size="sm" onClick={() => setShowArchived((s) => !s)}>
@@ -59,6 +93,18 @@ export function ProjectDashboard({
             )}
           </div>
         </div>
+
+        {storageWarning && (
+          <div className="notice-banner notice-warning" role="alert" style={{ marginTop: "10px" }}>
+            <strong>Storage warning:</strong> {storageWarning}
+          </div>
+        )}
+
+        {importError && (
+          <div className="notice-banner notice-danger" role="alert" style={{ marginTop: "10px" }}>
+            <strong>{importError}</strong>
+          </div>
+        )}
 
         {/* Create New Project Bar */}
         <form
@@ -224,7 +270,7 @@ export function ProjectDashboard({
                           variant="danger"
                           size="sm"
                           aria-label={`Delete ${proj.name}`}
-                          onClick={() => onDeleteProject(proj.id)}
+                          onClick={() => setConfirmDeleteProj(proj)}
                         >
                           <Trash2 size={13} aria-hidden="true" />
                           <span>Delete</span>
@@ -238,6 +284,35 @@ export function ProjectDashboard({
           })}
         </div>
       </Card>
+
+      <Dialog
+        open={Boolean(confirmDeleteProj)}
+        title="Delete project?"
+        onClose={() => setConfirmDeleteProj(null)}
+      >
+        {confirmDeleteProj && (
+          <>
+            <p>
+              Are you sure you want to delete <strong>{confirmDeleteProj.name}</strong>? This permanently removes its saved brief, replies, approval records, and scope history from this browser.
+            </p>
+            <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", marginTop: "12px" }}>
+              <Button variant="secondary" size="sm" onClick={() => setConfirmDeleteProj(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={() => {
+                  onDeleteProject(confirmDeleteProj.id);
+                  setConfirmDeleteProj(null);
+                }}
+              >
+                Delete project
+              </Button>
+            </div>
+          </>
+        )}
+      </Dialog>
     </section>
   );
 }

@@ -3135,9 +3135,38 @@ def test_stage2_risks_conflicts_revision_policy_and_readiness():
     assert r_after_rep.readiness.score > r_low.readiness.score
 
 
+def test_stage1_approval_decisions_schema_and_risk_severity_counts():
+    from app.schemas import ScopeCheckItem, QuoteSpan
 
+    sp = QuoteSpan(start=0, end=8, source="reply", text="add blog")
+    for decision in ("pending_approval", "pending", "approved", "rejected"):
+        item = ScopeCheckItem(
+            id="scp-1",
+            requirement_id="REQ-003",
+            field="features",
+            field_label="Features",
+            classification="new_item",
+            change_category="new_requirement",
+            change_label="Added",
+            quote="add blog",
+            quote_span=sp,
+            approval_status=decision,
+            suggested_cost_impact="Estimated impact (estimate): review add-on effort.",
+            suggested_response="This is outside the agreed scope.",
+        )
+        dumped = item.model_dump()
+        restored = ScopeCheckItem.model_validate(dumped)
+        assert restored.approval_status == decision
+        assert restored.requirement_id == "REQ-003"
 
-
-
-
-
+    res = analyze_request(
+        AnalyzeRequest(
+            request_text="Build a website for local shoppers.",
+            use_llm=False,
+        )
+    )
+    rr = res.risk_report
+    assert rr.critical_count == sum(1 for r in rr.items if r.severity == "critical")
+    assert rr.high_count == sum(1 for r in rr.items if r.severity == "high")
+    assert rr.medium_count == sum(1 for r in rr.items if r.severity == "medium")
+    assert rr.low_count == sum(1 for r in rr.items if r.severity == "low")

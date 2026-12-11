@@ -37,6 +37,18 @@ import {
   scopeCheckApi,
   type QuestionTone,
 } from "./api";
+import {
+  MAX_IMPORT_FILE_BYTES,
+  buildProjectsExportBundle,
+  checkStorageHealth,
+  mergeImportedProjects,
+  safeStorageGetItem,
+  safeStorageRemoveItem,
+  safeStorageSetItem,
+  validateAndParseProjectsImport,
+  type ImportDuplicateResolution,
+  type ValidatedImportBundle,
+} from "./storage";
 import { CopyButton } from "./components/CopyButton";
 import { HighlightedText } from "./components/HighlightedText";
 import { ProjectDashboard } from "./components/ProjectDashboard";
@@ -174,11 +186,11 @@ function loadInitialWorkspaces(legacyDraft: StoredDraft): {
   activeId: string;
 } {
   try {
-    const raw = localStorage.getItem(WORKSPACES_KEY);
+    const raw = safeStorageGetItem(WORKSPACES_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as ProjectWorkspace[];
       if (Array.isArray(parsed) && parsed.length > 0) {
-        const savedActive = localStorage.getItem(ACTIVE_WORKSPACE_KEY);
+        const savedActive = safeStorageGetItem(ACTIVE_WORKSPACE_KEY);
         const active = parsed.find((p) => p.id === savedActive) ?? parsed[0];
         return { projects: parsed, activeId: active.id };
       }
@@ -191,7 +203,7 @@ function loadInitialWorkspaces(legacyDraft: StoredDraft): {
   initial.requestText = legacyDraft.requestText;
   initial.replies = legacyDraft.replies;
   try {
-    const rawLock = localStorage.getItem(LOCKED_BRIEF_KEY);
+    const rawLock = safeStorageGetItem(LOCKED_BRIEF_KEY);
     if (rawLock) {
       const parsedLock = JSON.parse(rawLock) as ApprovedBriefLock;
       initial.approvalStatus = "approved";
@@ -208,7 +220,7 @@ function loadInitialWorkspaces(legacyDraft: StoredDraft): {
         },
       ];
     }
-    const rawVers = localStorage.getItem(VERSIONS_KEY);
+    const rawVers = safeStorageGetItem(VERSIONS_KEY);
     if (rawVers) initial.versions = JSON.parse(rawVers) as BriefVersionEntry[];
   } catch {
     // ignore
@@ -225,7 +237,7 @@ interface StoredDraft {
 
 function loadDraft(): StoredDraft {
   try {
-    const raw = localStorage.getItem(DRAFT_KEY);
+    const raw = safeStorageGetItem(DRAFT_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       const parsedReplies = Array.isArray(parsed.replies)
@@ -247,17 +259,16 @@ function loadDraft(): StoredDraft {
   return { hasSavedDraft: false, requestText: "", replies: [""], useLlm: true };
 }
 
-function saveDraft(draft: { requestText: string; replies: string[]; useLlm: boolean }): boolean {
-  try {
-    if (!draft.requestText.trim() && !draft.replies.some((r) => r.trim())) {
-      localStorage.removeItem(DRAFT_KEY);
-      return false;
-    }
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
-    return true;
-  } catch {
-    return false;
+function saveDraft(draft: { requestText: string; replies: string[]; useLlm: boolean }): {
+  saved: boolean;
+  error: string | null;
+} {
+  if (!draft.requestText.trim() && !draft.replies.some((r) => r.trim())) {
+    safeStorageRemoveItem(DRAFT_KEY);
+    return { saved: false, error: null };
   }
+  const res = safeStorageSetItem(DRAFT_KEY, JSON.stringify(draft));
+  return { saved: res.ok, error: res.error };
 }
 
 function getEffectiveSemanticStatus(item: ReviewItem): SemanticStatus {
@@ -363,6 +374,12 @@ export default function App() {
   const [projects, setProjects] = useState<ProjectWorkspace[]>(initialWsBundle.projects);
   const [activeProjectId, setActiveProjectId] = useState<string>(initialActiveProj.id);
   const [viewMode, setViewMode] = useState<"workspace" | "dashboard">("workspace");
+  const [storageWarning, setStorageWarning] = useState<string | null>(() => {
+    const health = checkStorageHealth();
+    return health.available ? null : health.error;
+  });
+  const [importError, setImportError] = useState<string | null>(null);
+  const [pendingImport, setPendingImport] = useState<ValidatedImportBundle | null>(null);
 
   const [requestText, setRequestText] = useState(initialActiveProj.requestText || initial.requestText);
   const [replies, setReplies] = useState<string[]>(
@@ -377,13 +394,7 @@ export default function App() {
 
   const [hasCompletedFirstAnalysis, setHasCompletedFirstAnalysis] = useState(Boolean(initialActiveProj.analysis));
   const [sourceExpanded, setSourceExpanded] = useState(true);
-  const [legendExpanded, setLegendExpanded] = useState(() => {
-    try {
-      return !localStorage.getItem(LEGEND_SEEN_KEY);
-    } catch {
-      return false;
-    }
-  });
+  const [legendExpanded, setLegendExpanded] = useState(() => !safeStorageGetItem(LEGEND_SEEN_KEY));
 
   const [analysis, setAnalysis] = useState<AnalyzeResponse | null>(initialActiveProj.analysis ?? null);
   const [previousAnalysis, setPreviousAnalysis] = useState<AnalyzeResponse | null>(null);
@@ -396,7 +407,7 @@ export default function App() {
   const [checklistEdited, setChecklistEdited] = useState(false);
   const [checkedChecklistMap, setCheckedChecklistMap] = useState<Record<string, boolean>>(() => {
     try {
-      const raw = localStorage.getItem(CHECKLIST_TICKS_KEY);
+      const raw = safeStorageGetItem(CHECKLIST_TICKS_KEY);
       return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
     } catch {
       return {};
@@ -417,7 +428,7 @@ export default function App() {
   const [analysisAnnouncement, setAnalysisAnnouncement] = useState("");
   const [clientName, setClientName] = useState(() => {
     try {
-      const raw = localStorage.getItem(NAMES_KEY);
+      const raw = safeStorageGetItem(NAMES_KEY);
       return raw ? (JSON.parse(raw).clientName || "") : "";
     } catch {
       return "";
@@ -425,7 +436,7 @@ export default function App() {
   });
   const [yourName, setYourName] = useState(() => {
     try {
-      const raw = localStorage.getItem(NAMES_KEY);
+      const raw = safeStorageGetItem(NAMES_KEY);
       return raw ? (JSON.parse(raw).yourName || "") : "";
     } catch {
       return "";
@@ -446,26 +457,16 @@ export default function App() {
   const [errorInfo, setErrorInfo] = useState<ReturnType<typeof formatErrorGuidance> | null>(null);
   const [rateCountdown, setRateCountdown] = useState<number>(0);
 
-  const [dismissedNoticeKey, setDismissedNoticeKey] = useState<string>(() => {
-    try {
-      return localStorage.getItem(DISMISSED_NOTICE_KEY) || "";
-    } catch {
-      return "";
-    }
-  });
+  const [dismissedNoticeKey, setDismissedNoticeKey] = useState<string>(
+    () => safeStorageGetItem(DISMISSED_NOTICE_KEY) || ""
+  );
 
   const [toastState, setToastState] = useState<{
     message: string;
     undoAction?: () => void;
   } | null>(null);
 
-  const [tourOpen, setTourOpen] = useState(() => {
-    try {
-      return !localStorage.getItem(TOUR_DONE_KEY);
-    } catch {
-      return false;
-    }
-  });
+  const [tourOpen, setTourOpen] = useState(() => !safeStorageGetItem(TOUR_DONE_KEY));
   const [tourStep, setTourStep] = useState(0);
 
   const [lockedBrief, setLockedBrief] = useState<ApprovedBriefLock | null>(() =>
@@ -512,24 +513,19 @@ export default function App() {
   }
 
   useEffect(() => {
-    try {
-      localStorage.setItem(CHECKLIST_TICKS_KEY, JSON.stringify(checkedChecklistMap));
-    } catch {
-      // ignore
-    }
+    const res = safeStorageSetItem(CHECKLIST_TICKS_KEY, JSON.stringify(checkedChecklistMap));
+    if (!res.ok && res.error) setStorageWarning(res.error);
   }, [checkedChecklistMap]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(NAMES_KEY, JSON.stringify({ clientName, yourName }));
-    } catch {
-      // ignore
-    }
+    const res = safeStorageSetItem(NAMES_KEY, JSON.stringify({ clientName, yourName }));
+    if (!res.ok && res.error) setStorageWarning(res.error);
   }, [clientName, yourName]);
 
   useEffect(() => {
-    const saved = saveDraft({ requestText, replies, useLlm });
-    if (saved) {
+    const draftRes = saveDraft({ requestText, replies, useLlm });
+    if (draftRes.error) setStorageWarning(draftRes.error);
+    if (draftRes.saved) {
       setDraftSavedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
     } else {
       setDraftSavedAt(null);
@@ -538,6 +534,7 @@ export default function App() {
 
   // Keep active ProjectWorkspace synced & isolated in localStorage
   useEffect(() => {
+    let writeError: string | null = null;
     setProjects((prev) => {
       let updated = false;
       const next = prev.map((proj) => {
@@ -563,14 +560,13 @@ export default function App() {
         };
       });
       if (!updated) return prev;
-      try {
-        localStorage.setItem(WORKSPACES_KEY, JSON.stringify(next));
-        localStorage.setItem(ACTIVE_WORKSPACE_KEY, activeProjectId);
-      } catch {
-        // ignore storage quota errors
-      }
+      const res1 = safeStorageSetItem(WORKSPACES_KEY, JSON.stringify(next));
+      const res2 = safeStorageSetItem(ACTIVE_WORKSPACE_KEY, activeProjectId);
+      if (!res1.ok) writeError = res1.error;
+      else if (!res2.ok) writeError = res2.error;
       return next;
     });
+    if (writeError) setStorageWarning(writeError);
   }, [
     activeProjectId,
     requestText,
@@ -623,11 +619,8 @@ export default function App() {
     setErrorInfo(null);
     setAiRefinedNotice(null);
     setActiveTab("questions");
-    try {
-      localStorage.setItem(ACTIVE_WORKSPACE_KEY, proj.id);
-    } catch {
-      // ignore
-    }
+    const saveRes = safeStorageSetItem(ACTIVE_WORKSPACE_KEY, proj.id);
+    if (!saveRes.ok && saveRes.error) setStorageWarning(saveRes.error);
   }
 
   function handleSelectProject(id: string) {
@@ -643,60 +636,116 @@ export default function App() {
     const created = createBlankProjectWorkspace(name, cName);
     const nextList = [created, ...projects];
     setProjects(nextList);
-    try {
-      localStorage.setItem(WORKSPACES_KEY, JSON.stringify(nextList));
-    } catch {
-      // ignore
-    }
+    const saveRes = safeStorageSetItem(WORKSPACES_KEY, JSON.stringify(nextList));
+    if (!saveRes.ok && saveRes.error) setStorageWarning(saveRes.error);
     applyWorkspaceToUi(created);
     setViewMode("workspace");
     showToast(`Created project "${created.name}"`);
   }
 
   function handleRenameProject(id: string, name: string, cName: string) {
+    let writeErr: string | null = null;
     setProjects((prev) => {
       const next = prev.map((p) =>
         p.id === id ? { ...p, name: name.trim() || p.name, clientName: cName.trim(), updatedAt: new Date().toISOString() } : p
       );
-      try {
-        localStorage.setItem(WORKSPACES_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
+      const res = safeStorageSetItem(WORKSPACES_KEY, JSON.stringify(next));
+      if (!res.ok) writeErr = res.error;
       return next;
     });
+    if (writeErr) setStorageWarning(writeErr);
     if (id === activeProjectId) setClientName(cName.trim());
     showToast("Project updated");
   }
 
   function handleToggleArchiveProject(id: string) {
+    let writeErr: string | null = null;
     setProjects((prev) => {
       const next = prev.map((p) =>
         p.id === id ? { ...p, archived: !p.archived, updatedAt: new Date().toISOString() } : p
       );
-      try {
-        localStorage.setItem(WORKSPACES_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
+      const res = safeStorageSetItem(WORKSPACES_KEY, JSON.stringify(next));
+      if (!res.ok) writeErr = res.error;
       return next;
     });
+    if (writeErr) setStorageWarning(writeErr);
   }
 
   function handleDeleteProject(id: string) {
     const remaining = projects.filter((p) => p.id !== id);
     const nextList = remaining.length > 0 ? remaining : [createBlankProjectWorkspace("Primary Project", "")];
     setProjects(nextList);
-    try {
-      localStorage.setItem(WORKSPACES_KEY, JSON.stringify(nextList));
-    } catch {
-      // ignore
-    }
+    const saveRes = safeStorageSetItem(WORKSPACES_KEY, JSON.stringify(nextList));
+    if (!saveRes.ok && saveRes.error) setStorageWarning(saveRes.error);
     if (id === activeProjectId) {
       const fallback = nextList.find((p) => !p.archived) ?? nextList[0];
       applyWorkspaceToUi(fallback);
     }
     showToast("Project deleted");
+  }
+
+  function handleExportAllProjectsJson() {
+    const bundle = buildProjectsExportBundle(projects);
+    const json = JSON.stringify(bundle, null, 2);
+    const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    const dateSlug = new Date().toISOString().slice(0, 10);
+    link.download = `briefready-projects-${dateSlug}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`Exported ${bundle.projects.length} project(s) as JSON`);
+  }
+
+  function finalizeProjectsImport(
+    validated: ValidatedImportBundle,
+    resolution: ImportDuplicateResolution
+  ) {
+    const { merged, importedCount, skippedCount } = mergeImportedProjects(
+      projects,
+      validated.bundle.projects,
+      resolution
+    );
+    setProjects(merged);
+    const saveRes = safeStorageSetItem(WORKSPACES_KEY, JSON.stringify(merged));
+    if (!saveRes.ok && saveRes.error) setStorageWarning(saveRes.error);
+    setPendingImport(null);
+    setImportError(null);
+    if (importedCount === 0 && skippedCount > 0) {
+      showToast(`Skipped ${skippedCount} duplicate project(s)`);
+    } else if (skippedCount > 0) {
+      showToast(`Imported ${importedCount} project(s), skipped ${skippedCount} duplicate(s)`);
+    } else {
+      showToast(`Imported ${importedCount} project(s)`);
+    }
+  }
+
+  async function handleImportJsonFile(file: File) {
+    setImportError(null);
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      setImportError("Import rejected: file exceeds the 5 MB size limit.");
+      return;
+    }
+    let rawText = "";
+    try {
+      rawText = await file.text();
+    } catch {
+      setImportError("Could not read the selected JSON file.");
+      return;
+    }
+    const validation = validateAndParseProjectsImport(rawText, projects);
+    if (!validation.ok) {
+      setImportError(validation.error);
+      return;
+    }
+    if (validation.duplicateIds.length > 0 || validation.duplicateNames.length > 0) {
+      setPendingImport(validation);
+      return;
+    }
+    finalizeProjectsImport(validation, "skip");
   }
 
   useEffect(() => {
@@ -727,11 +776,7 @@ export default function App() {
     };
     setVersions((prev) => {
       const next = [...prev.filter((v) => v.id !== entry.id), entry];
-      try {
-        localStorage.setItem(VERSIONS_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
+      safeStorageSetItem(VERSIONS_KEY, JSON.stringify(next));
       return next;
     });
   }
@@ -841,11 +886,7 @@ export default function App() {
 
       setLoading(false);
       setHasCompletedFirstAnalysis(true);
-      try {
-        localStorage.setItem(LEGEND_SEEN_KEY, "1");
-      } catch {
-        // ignore
-      }
+      safeStorageSetItem(LEGEND_SEEN_KEY, "1");
       setLegendExpanded(false);
 
       syncOutputsFromAnalysis(fastResult, options?.forceRebuildOutputs);
@@ -1235,13 +1276,9 @@ export default function App() {
     setLaterMessageText("");
     setErrorInfo(null);
     setAiRefinedNotice(null);
-    try {
-      localStorage.removeItem(DRAFT_KEY);
-      localStorage.removeItem(LOCKED_BRIEF_KEY);
-      localStorage.removeItem(VERSIONS_KEY);
-    } catch {
-      // ignore
-    }
+    safeStorageRemoveItem(DRAFT_KEY);
+    safeStorageRemoveItem(LOCKED_BRIEF_KEY);
+    safeStorageRemoveItem(VERSIONS_KEY);
 
     showToast("All browser data cleared", () => {
       setRequestText(snapReq);
@@ -1255,12 +1292,8 @@ export default function App() {
         setEditableChecklist(snapAnalysis.checklist_confirmed);
         setEditableQuestions(snapAnalysis.questions);
       }
-      try {
-        if (snapVersions.length) localStorage.setItem(VERSIONS_KEY, JSON.stringify(snapVersions));
-        if (snapLock) localStorage.setItem(LOCKED_BRIEF_KEY, JSON.stringify(snapLock));
-      } catch {
-        // ignore
-      }
+      if (snapVersions.length) safeStorageSetItem(VERSIONS_KEY, JSON.stringify(snapVersions));
+      if (snapLock) safeStorageSetItem(LOCKED_BRIEF_KEY, JSON.stringify(snapLock));
     });
   }
 
@@ -1350,11 +1383,8 @@ export default function App() {
         brief: snapshot,
       };
       setLockedBrief(stamped);
-      try {
-        localStorage.setItem(LOCKED_BRIEF_KEY, JSON.stringify(stamped));
-      } catch {
-        // ignore
-      }
+      const lockRes = safeStorageSetItem(LOCKED_BRIEF_KEY, JSON.stringify(stamped));
+      if (!lockRes.ok && lockRes.error) setStorageWarning(lockRes.error);
       recordBriefVersion(`approved (${versionTag})`, scoreNow, snapshot);
       showToast(`Brief approved & locked as ${versionTag} baseline`);
     } else if (status === "changes_requested") {
@@ -1454,17 +1484,23 @@ export default function App() {
     const snap: AnalyzeResponse = {
       ...analysis,
       brief: effectiveBrief,
+      readiness: effectiveReadiness ?? analysis.readiness,
       checklist_confirmed: editableChecklist,
       questions: editableQuestions,
     };
     const verA = versions.find((v) => v.id === diffFromId) || versions[0];
     const verB = versions.find((v) => v.id === diffToId) || versions[versions.length - 1];
     const diffRows = verA && verB && verA.id !== verB.id ? computeVersionDiff(verA, verB) : [];
+    const activeProj = projects.find((p) => p.id === activeProjectId);
     const md = formatBriefAsMarkdown(
       snap,
       versions,
       diffRows,
-      verA && verB ? `${verA.label} -> ${verB.label}` : ""
+      verA && verB ? `${verA.label} -> ${verB.label}` : "",
+      {
+        projectTitle: activeProj?.name || "BriefReady Project",
+        scopeChanges,
+      }
     );
     const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -1474,25 +1510,17 @@ export default function App() {
     document.body.appendChild(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function dismissTour() {
     setTourOpen(false);
-    try {
-      localStorage.setItem(TOUR_DONE_KEY, "1");
-    } catch {
-      // ignore
-    }
+    safeStorageSetItem(TOUR_DONE_KEY, "1");
   }
 
   function dismissSingleNotice(key: string) {
     setDismissedNoticeKey(key);
-    try {
-      localStorage.setItem(DISMISSED_NOTICE_KEY, key);
-    } catch {
-      // ignore
-    }
+    safeStorageSetItem(DISMISSED_NOTICE_KEY, key);
   }
 
   // Derived collections
@@ -1752,20 +1780,26 @@ export default function App() {
               </>
             }
           >
-            <strong>Drafts stay in your browser only</strong>
+            <strong>Saved in this browser only</strong>
             <p style={{ margin: "6px 0", color: "var(--text-secondary)" }}>
-              Your client messages, versions, names, and locked brief live in browser storage only.
-              Nothing is stored on the server.
+              Saved in this browser only. Not synced across devices and can be cleared by your
+              browser. Export a backup regularly from the Projects dashboard.
             </p>
-            <Button
-              variant="danger"
-              size="sm"
-              onClick={handleClearAllData}
-              title="Delete saved drafts, locked brief, and version history"
-            >
-              <Trash2 size={14} aria-hidden="true" />
-              <span>Clear all data</span>
-            </Button>
+            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+              <Button variant="secondary" size="sm" onClick={handleExportAllProjectsJson}>
+                <Download size={14} aria-hidden="true" />
+                <span>Export JSON backup</span>
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={handleClearAllData}
+                title="Delete saved drafts, locked brief, and version history"
+              >
+                <Trash2 size={14} aria-hidden="true" />
+                <span>Clear all data</span>
+              </Button>
+            </div>
           </Popover>
 
           <Popover
@@ -1803,16 +1837,36 @@ export default function App() {
         </div>
       </header>
 
+      {storageWarning && (
+        <div
+          className="notice-banner notice-warning no-print"
+          role="alert"
+          style={{ marginBottom: "12px" }}
+        >
+          <div style={{ display: "flex", gap: "8px", alignItems: "flex-start" }}>
+            <AlertTriangle size={16} aria-hidden="true" style={{ flexShrink: 0, marginTop: "2px" }} />
+            <span>{storageWarning}</span>
+          </div>
+          <Button variant="ghost" size="sm" onClick={() => setStorageWarning(null)}>
+            Dismiss
+          </Button>
+        </div>
+      )}
+
       {viewMode === "dashboard" ? (
         <main id="main-content">
           <ProjectDashboard
             projects={projects}
             activeProjectId={activeProjectId}
+            storageWarning={storageWarning}
+            importError={importError}
             onSelectProject={handleSelectProject}
             onCreateProject={handleCreateProject}
             onRenameProject={handleRenameProject}
             onToggleArchive={handleToggleArchiveProject}
             onDeleteProject={handleDeleteProject}
+            onExportAllJson={handleExportAllProjectsJson}
+            onImportJsonFile={handleImportJsonFile}
           />
         </main>
       ) : (
@@ -3900,6 +3954,44 @@ export default function App() {
         </div>
       </Dialog>
 
+      <Dialog
+        open={Boolean(pendingImport)}
+        onClose={() => setPendingImport(null)}
+        title="Duplicate projects found during import"
+      >
+        {pendingImport && (
+          <div style={{ display: "grid", gap: "12px" }}>
+            <p style={{ margin: 0, fontSize: "0.88rem", color: "var(--text-secondary)" }}>
+              Some projects in this backup match existing project IDs or names (
+              {pendingImport.duplicateNames.slice(0, 3).join(", ")}
+              {pendingImport.duplicateNames.length > 3
+                ? `, +${pendingImport.duplicateNames.length - 3} more`
+                : ""}
+              ). Existing projects will not be overwritten.
+            </p>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "flex-end" }}>
+              <Button variant="ghost" size="sm" onClick={() => setPendingImport(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => finalizeProjectsImport(pendingImport, "skip")}
+              >
+                Skip duplicates
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => finalizeProjectsImport(pendingImport, "keep_copy")}
+              >
+                Keep both (import as copy)
+              </Button>
+            </div>
+          </div>
+        )}
+      </Dialog>
+
       <Toast
         message={toastState?.message ?? null}
         onUndo={
@@ -3915,7 +4007,10 @@ export default function App() {
 
       <footer className="app-footer no-print">
         <span>BriefReady · Every point is checked against your client&apos;s words</span>
-        <span>Draft saved in this browser only</span>
+        <span>
+          Saved in this browser only. Not synced across devices and can be cleared by your browser.
+          Export a backup regularly.
+        </span>
       </footer>
     </div>
   );
