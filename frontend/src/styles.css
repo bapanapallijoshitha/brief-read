@@ -512,6 +512,12 @@ textarea {
   color: var(--unclear-text);
 }
 
+.ui-status-assumption {
+  background: var(--needs-check-bg);
+  border: 1.5px dashed var(--needs-check-border);
+  color: var(--needs-check-text);
+}
+
 .ui-status-missing {
   background: var(--missing-bg);
   border: 1.5px dotted var(--missing-border);
@@ -1013,6 +1019,11 @@ textarea {
 
 .review-card-unclear {
   border: 1.5px dotted var(--unclear-border);
+}
+
+.review-card-assumption {
+  border: 1.5px dashed var(--needs-check-border);
+  background: var(--needs-check-bg);
 }
 
 .review-card-superseded {

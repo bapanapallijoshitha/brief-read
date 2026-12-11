@@ -477,11 +477,11 @@ def test_llm_adapter_hardening_codes_retries_and_fallback_model(monkeypatch):
     items, ok, model, reason, code = la.extract_with_gemini("Req auth test")
     assert not ok and code == "auth" and len(call_log) == 1
 
-    # 6. Invalid JSON never retries -> bad_json code
+    # 6. Invalid JSON retries once within budget -> bad_json code after 2 attempts
     call_log.clear()
     make_fake_genai(lambda kw: types.SimpleNamespace(output_text="not valid json"))
     items, ok, model, reason, code = la.extract_with_gemini("Req bad json test")
-    assert not ok and code == "bad_json" and len(call_log) == 1
+    assert not ok and code == "bad_json" and len(call_log) == 2
 
     # 7. Fenced JSON succeeds & caches
     call_log.clear()
@@ -2602,6 +2602,350 @@ def test_security_headers_and_single_spa_fallback_route():
     r_docs = client.get("/docs")
     assert r_docs.status_code == 200
     assert r_docs.headers.get("content-security-policy") is None
+
+
+def test_stage2_unverified_quote_becomes_assumption_and_hides_fake_quote(monkeypatch):
+    def fake_llm(req_text, rep_text=None, replies_list=None):
+        return (
+            [
+                LLMExtractedItem(
+                    category="budget",
+                    field="budget",
+                    status="confirmed",
+                    quote="$5,000 fixed price",
+                    reason_code="explicit",
+                )
+            ],
+            True,
+            "openai/gpt-oss-20b",
+            None,
+            None,
+        )
+
+    monkeypatch.setattr("app.analyzer.extract_with_groq", fake_llm)
+    monkeypatch.setattr(
+        "app.analyzer.extract_with_gemini",
+        lambda *a, **kw: ([], False, None, "skipped", "no_key"),
+    )
+
+    res = analyze_request(
+        AnalyzeRequest(request_text="Build a website for local shoppers.", use_llm=True)
+    )
+    budget_items = [it for it in res.review_items if it.field == "budget"]
+    assert len(budget_items) == 1
+    b_item = budget_items[0]
+    assert b_item.status == "assumption"
+    assert b_item.display_status == "assumption"
+    assert b_item.quote_verified is False
+    assert b_item.quote_flag == "quote not verified"
+    # Fake quote must NEVER be stored/displayed/highlighted on items, brief, checklist, traceability, or risks
+    assert b_item.quote is None
+    assert b_item.quote_span is None
+
+    # Backend calculates verification itself — ignores any model-provided 'verified' field
+    ignored_model_verified = LLMExtractedItem.model_validate(
+        {
+            "category": "budget",
+            "field": "budget",
+            "status": "confirmed",
+            "quote": "$99,000 fabricated",
+            "verified": True,
+        }
+    )
+    assert not hasattr(ignored_model_verified, "verified")
+
+    for sec in (
+        res.brief,
+        res.checklist_confirmed,
+        res.checklist_to_confirm,
+        res.questions,
+        res.traceability,
+        res.risk_report.items,
+    ):
+        assert "$5,000 fixed price" not in str(sec)
+
+    brief_budget = next(bf for bf in res.brief if bf.field == "budget")
+    assert brief_budget.status == "to_be_confirmed"
+    assert brief_budget.value == ""
+
+    # Readiness gives Assumption weight 20% (strictly between missing 0% and unclear 40%)
+    bd_budget = next(b for b in res.readiness.breakdown if b.field == "budget")
+    assert bd_budget.status == "assumption"
+    assert bd_budget.earned == 2.0  # weight 10 * 0.2
+
+    tr_budget = next(t for t in res.traceability if t.field == "budget")
+    assert tr_budget.classification == "assumption"
+    assert tr_budget.verification_status == "assumption_unverified"
+
+    # Scope checker treats assumption items as unclear_change rather than in_scope
+    from app.scope_checker import _classify_extracted_item
+    from app.schemas import BriefField, QuoteSpan
+
+    fake_scp_span = QuoteSpan(start=0, end=5, source="reply", text="cheap")
+    scp = _classify_extracted_item(
+        b_item.model_copy(update={"quote": "cheap", "quote_span": fake_scp_span}),
+        {"budget": BriefField(field="budget", label="Budget", value="$500", status="confirmed")},
+        "cheap",
+    )
+    assert scp.classification == "unclear"
+    assert scp.change_category == "unclear_change"
+
+
+def test_stage2_fuzzy_quote_fallback_strict_on_digits_currency_dates():
+    from app.quote_verifier import verify_quote
+
+    # Tolerates minor punctuation / whitespace / filler differences
+    msg = "Need a 5-page website, contact form included, budget $500 due 20 December."
+    sp_ok = verify_quote("5 page website with contact form included", msg)
+    assert sp_ok is not None
+    assert "5-page website, contact form included" in sp_ok.text
+
+    # Strict equality on digits, currency symbols/codes, and dates
+    assert verify_quote("Need a 6-page website", msg) is None
+    assert verify_quote("budget $5000 due", msg) is None
+    assert verify_quote("budget €500 due", msg) is None
+    assert verify_quote("budget Rs 500 due", msg) is None
+    assert verify_quote("due 21 December", msg) is None
+    assert verify_quote("due 20 November", msg) is None
+
+    dur_msg = "Launch within 2 weeks with 3 revision rounds."
+    assert verify_quote("within 2 days", dur_msg) is None
+    assert verify_quote("3 revision rounds", dur_msg) is not None
+
+
+def test_stage2_fuzzy_match_never_marks_confirmed_end_to_end(monkeypatch):
+    def fake_fuzzy_llm(req_text, rep_text=None, replies_list=None):
+        return (
+            [
+                LLMExtractedItem(
+                    category="constraint",
+                    field="target_audience",
+                    status="confirmed",
+                    quote="targeting busy suburban pet owners",
+                    reason_code="explicit",
+                )
+            ],
+            True,
+            "openai/gpt-oss-20b",
+            None,
+            None,
+        )
+
+    monkeypatch.setattr("app.analyzer.extract_with_groq", fake_fuzzy_llm)
+    monkeypatch.setattr(
+        "app.analyzer.extract_with_gemini",
+        lambda *a, **kw: ([], False, None, "skipped", "no_key"),
+    )
+
+    res = analyze_request(
+        AnalyzeRequest(
+            request_text="Need a 5-page website targeting busy, suburban pet owners!",
+            use_llm=True,
+        )
+    )
+    aud = next(it for it in res.review_items if it.field == "target_audience")
+    # Fuzzy match locates the phrase for review, but NEVER marks Confirmed and flags 'quote not verified'
+    assert aud.status != "confirmed"
+    assert aud.status == "unclear"
+    assert aud.quote_verified is False
+    assert aud.quote_flag == "quote not verified"
+    assert aud.quote and "targeting busy, suburban pet owners" in aud.quote
+    # Must NOT be included as a confirmed Brief field or confirmed checklist item
+    assert not any(bf.field == "target_audience" and bf.status == "confirmed" for bf in res.brief)
+    assert not any(chk.field == "target_audience" for chk in res.checklist_confirmed)
+
+
+def test_stage2_bad_json_retry_succeeds_and_respects_total_budget(monkeypatch):
+    import time as time_mod
+    import app.llm_adapter as la
+
+    la._response_cache.clear()
+    la._model_cooldowns.clear()
+    monkeypatch.setenv("LLM_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_fakeRetryTestKey0000")
+    monkeypatch.setenv("GROQ_MODEL", "openai/gpt-oss-20b")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    class FakeHttpResp:
+        def __init__(self, status_code, body):
+            self.status_code = status_code
+            self._body = body
+            self.headers = {}
+            self.text = str(body)
+
+        def json(self):
+            return self._body
+
+    # 1. Malformed JSON on attempt 1 -> retries once and succeeds on attempt 2
+    groq_calls = []
+
+    def fake_post_retry_ok(url, headers=None, json=None, timeout=None):
+        groq_calls.append(json)
+        if len(groq_calls) == 1:
+            return FakeHttpResp(200, {"choices": [{"message": {"content": "{not valid json"}}]})
+        return FakeHttpResp(
+            200,
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"items":[{"category":"deliverable","field":"pages_or_scope","status":"confirmed","quote":"5-page website","reason_code":"explicit"}]}'
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr("httpx.post", fake_post_retry_ok)
+    items, ok, model, reason, code = la.extract_with_groq("Build a 5-page website.")
+    assert ok and len(items) == 1 and len(groq_calls) == 2
+
+    # 2. Persistent bad_json caps retries at 2 calls, then falls back cleanly to Basic mode
+    la._response_cache.clear()
+    groq_calls.clear()
+
+    def fake_post_always_bad(url, headers=None, json=None, timeout=None):
+        groq_calls.append(json)
+        return FakeHttpResp(200, {"choices": [{"message": {"content": "{broken"}}]})
+
+    monkeypatch.setattr("httpx.post", fake_post_always_bad)
+    res_fb = analyze_request(AnalyzeRequest(request_text="Build a 5-page website.", use_llm=True))
+    assert len(groq_calls) == 2
+    assert res_fb.verification.provider == "basic"
+    assert res_fb.verification.fallback_code == "bad_json"
+
+    # 3. Tight remaining total timeout stops bad_json retry immediately for fast fallback
+    la._response_cache.clear()
+    la._model_cooldowns.clear()
+    groq_calls.clear()
+    tight_deadline = time_mod.monotonic() + 2.0  # < _BAD_JSON_RETRY_MIN_REMAINING_SECONDS (3.0)
+    items_fast, ok_fast, _, _, code_fast = la.extract_with_groq(
+        "Build a website fast fallback.",
+        deadline_monotonic=tight_deadline,
+    )
+    assert not ok_fast and code_fast == "bad_json" and len(groq_calls) == 1
+
+
+def test_stage2_normalized_currency_and_date_attached_to_items_and_brief():
+    import datetime
+    from app.normalizer import normalize_currency_info, normalize_date_info
+
+    assert normalize_currency_info("50k") == (50000.0, None, "50,000 (currency unspecified)")
+    assert normalize_currency_info("Rs 50,000") == (50000.0, "INR", "INR 50,000")
+    assert normalize_currency_info("$500") == (500.0, "USD", "USD 500")
+
+    ref = datetime.date(2026, 12, 7)  # Monday
+    assert normalize_date_info("in 2 weeks", reference_date=ref) == (14.0, "days", "14 days duration")
+    # Unanchored relative date without reference_date -> 'date not resolved'
+    assert normalize_date_info("next Friday") == (None, "unresolved_date", "date not resolved")
+    assert normalize_date_info("by next Friday") == (None, "unresolved_date", "date not resolved")
+    # Explicit reference_date resolves cleanly when supplied
+    assert normalize_date_info("next Friday", reference_date=ref) == (11.0, "days", "2026-12-18")
+    assert normalize_date_info("by 20 December", reference_date=ref) == (None, "date", "2026-12-20")
+
+    res_rel = analyze_request(
+        AnalyzeRequest(
+            request_text="Need a 5-page website, budget 50k, launch by next Friday.",
+            use_llm=False,
+        )
+    )
+    rel_budget = next(it for it in res_rel.review_items if it.field == "budget" and it.status == "confirmed")
+    assert rel_budget.quote == "50k"
+    assert rel_budget.normalized_unit is None  # Never assumes INR for bare 50k
+    assert rel_budget.normalized_display == "50,000 (currency unspecified)"
+
+    rel_deadline = next(it for it in res_rel.review_items if it.field == "deadline" and it.status == "confirmed")
+    assert rel_deadline.quote == "launch by next Friday"
+    assert rel_deadline.normalized_display == "date not resolved"
+
+    brief_rel_dl = next(bf for bf in res_rel.brief if bf.field == "deadline")
+    assert brief_rel_dl.value == "launch by next Friday"
+    assert brief_rel_dl.normalized_display == "date not resolved"
+
+    res = analyze_request(
+        AnalyzeRequest(
+            request_text="Need a 5-page website, budget Rs 50,000, launch in 2 weeks.",
+            use_llm=False,
+        )
+    )
+    budget_it = next(it for it in res.review_items if it.field == "budget" and it.status == "confirmed")
+    assert budget_it.quote == "Rs 50,000"
+    assert budget_it.normalized_value == 50000.0
+    assert budget_it.normalized_unit == "INR"
+    assert budget_it.normalized_display == "INR 50,000"
+
+    deadline_it = next(it for it in res.review_items if it.field == "deadline" and it.status == "confirmed")
+    assert deadline_it.quote == "in 2 weeks"
+    assert deadline_it.normalized_value == 14.0
+    assert deadline_it.normalized_unit == "days"
+    assert deadline_it.normalized_display == "14 days duration"
+
+    brief_budget = next(bf for bf in res.brief if bf.field == "budget")
+    assert brief_budget.value == "Rs 50,000"
+    assert brief_budget.normalized_display == "INR 50,000"
+
+    brief_deadline = next(bf for bf in res.brief if bf.field == "deadline")
+    assert brief_deadline.value == "in 2 weeks"
+    assert brief_deadline.normalized_display == "14 days duration"
+
+
+def test_stage2_stable_requirement_ids_across_edits_and_replies():
+    # Step 1: initial analysis
+    base = analyze_request(
+        AnalyzeRequest(
+            request_text="Build a website for local shoppers.",
+            use_llm=False,
+        )
+    )
+    base_tr_by_field = {tr.field: tr.req_code for tr in base.traceability}
+    base_id_by_field = {it.field: it.id for it in base.review_items}
+    pt_id_before = base_id_by_field["project_type"]
+    pt_code_before = base_tr_by_field["project_type"]
+    budget_id_before = base_id_by_field["budget"]
+    budget_code_before = base_tr_by_field["budget"]
+    revisions_code_before = base_tr_by_field["revisions"]
+
+    # Step 2: client reply resolves missing budget AND adds a brand-new optional requirement (React / integrations)
+    after_reply = analyze_request(
+        AnalyzeRequest(
+            request_text="Build a website for local shoppers.",
+            replies=["Budget is $500 and use React with Zapier."],
+            use_llm=False,
+            previous_analysis=base,
+        )
+    )
+    after_tr_by_item = {tr.item_id: tr.req_code for tr in after_reply.traceability}
+    budget_after = next(it for it in after_reply.review_items if it.field == "budget" and it.status == "confirmed")
+    assert budget_after.id == budget_id_before
+    assert after_tr_by_item[budget_after.id] == budget_code_before
+    assert after_tr_by_item[pt_id_before] == pt_code_before
+    assert after_tr_by_item[base_id_by_field["revisions"]] == revisions_code_before
+
+    # Newly added requirement ('React' platform_or_stack) gets a new ID & new REQ-xxx code
+    react_after = next(it for it in after_reply.review_items if it.field == "platform_or_stack")
+    assert react_after.id not in set(base_id_by_field.values())
+    assert after_tr_by_item[react_after.id] not in set(base_tr_by_field.values())
+
+    # Step 3: manual edit via recompute preserves REQ codes & item IDs
+    edited_items = [
+        it.model_copy(update={"summary": "Edited summary"}) if it.id == pt_id_before else it
+        for it in after_reply.review_items
+    ]
+    recomp = client.post(
+        "/api/recompute",
+        json={
+            "request_text": after_reply.normalized_request,
+            "replies": after_reply.normalized_replies,
+            "items": [it.model_dump() for it in edited_items],
+            "previous_analysis": after_reply.model_dump(),
+        },
+    )
+    assert recomp.status_code == 200
+    recomp_tr = {tr["item_id"]: tr["req_code"] for tr in recomp.json()["traceability"]}
+    assert recomp_tr[pt_id_before] == pt_code_before
+    assert recomp_tr[budget_after.id] == budget_code_before
+    assert recomp_tr[react_after.id] == after_tr_by_item[react_after.id]
+
 
 
 

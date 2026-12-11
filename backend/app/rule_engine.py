@@ -15,6 +15,7 @@ from .lexicon import (
     features_share_concept,
     parse_currency_amount,
 )
+from .normalizer import normalize_currency_info, normalize_date_info
 from .preprocessor import preprocess_text
 from .schemas import (
     FieldName,
@@ -312,6 +313,8 @@ def _run_rule_engine_on_source_with_cues(
                 reason_code="vague_term",
                 cue_word=quote,
                 confidence="check",
+                normalized_unit="unresolved_date",
+                normalized_display="date not resolved",
                 speaker=sp_name,
                 turn_index=turn_idx,
                 is_quoted=is_q,
@@ -403,7 +406,15 @@ def _run_rule_engine_on_source_with_cues(
             counter += 1
             quote = text[start:end]
             meta = FIELD_META[rule.field]
-            norm_val = parse_currency_amount(quote) if rule.field == "budget" else None
+            norm_val: Optional[float] = None
+            norm_unit: Optional[str] = None
+            norm_disp: Optional[str] = None
+            if rule.field == "budget":
+                norm_val, norm_unit, norm_disp = normalize_currency_info(quote)
+                if norm_val is None:
+                    norm_val = parse_currency_amount(quote)
+            elif rule.field == "deadline":
+                norm_val, norm_unit, norm_disp = normalize_date_info(quote)
             sp_name, turn_idx, is_q = prep.speaker_for_span(start, end)
             item_id = f"{id_prefix}-r-{counter}"
             cand_cues[item_id] = _find_clause_correction_cue(scan_text, start)
@@ -431,6 +442,8 @@ def _run_rule_engine_on_source_with_cues(
                         confidence="check",
                         deliverable_group=rule.deliverable_tag,
                         normalized_value=norm_val,
+                        normalized_unit=norm_unit,
+                        normalized_display=norm_disp,
                         speaker=sp_name,
                         turn_index=turn_idx,
                         is_quoted=is_q,
@@ -458,6 +471,8 @@ def _run_rule_engine_on_source_with_cues(
                         confidence="check",
                         deliverable_group=rule.deliverable_tag,
                         normalized_value=norm_val,
+                        normalized_unit=norm_unit,
+                        normalized_display=norm_disp,
                         speaker=sp_name,
                         turn_index=turn_idx,
                         is_quoted=is_q,
@@ -483,6 +498,8 @@ def _run_rule_engine_on_source_with_cues(
                         confidence="medium",
                         deliverable_group=rule.deliverable_tag,
                         normalized_value=norm_val,
+                        normalized_unit=norm_unit,
+                        normalized_display=norm_disp,
                         speaker=sp_name,
                         turn_index=turn_idx,
                         is_quoted=is_q,
@@ -555,6 +572,8 @@ def _run_rule_engine_on_source_with_cues(
                     reason_code="negated" if negated else rule.reason_code,
                     cue_word=neg_cue or quote,
                     confidence="check" if negated else "medium",
+                    normalized_unit="unresolved_date" if rule.field == "deadline" else None,
+                    normalized_display="date not resolved" if rule.field == "deadline" else None,
                     speaker=sp_name,
                     turn_index=turn_idx,
                     is_quoted=is_q,

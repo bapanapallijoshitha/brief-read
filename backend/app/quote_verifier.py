@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import List, Optional, Set, Tuple
+from difflib import SequenceMatcher
+from typing import List, Literal, Optional, Set, Tuple
 from .schemas import QuoteSource, QuoteSpan
 
 _TRANSLATION = str.maketrans({
@@ -18,6 +19,120 @@ _TRANSLATION = str.maketrans({
 })
 
 _WS_RE = re.compile(r"\s+")
+_WORD_SPAN_RE = re.compile(r"[\w$€£₹]+(?:[.,'-][\w]+)*")
+_THOUSAND_COMMA_RE = re.compile(r"(?<=\d),(?=\d)")
+_NUMBER_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?")
+_CURRENCY_TOKEN_RE = re.compile(
+    r"([$€£₹]|\b(?:usd|inr|eur|gbp|rs|rupees?|rupaye|rupaiye|dollars?|euros?|pounds?|lakh|lakhs|crore|thousand|million)\b|(?<=\d)[kKmM]\b)",
+    re.IGNORECASE,
+)
+_DATE_UNIT_RE = re.compile(
+    r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|"
+    r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|"
+    r"mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|"
+    r"tomorrow|today|days?|weeks?|months?|years?|quarter|q[1-4])\b",
+    re.IGNORECASE,
+)
+
+_MONTH_CANON = {
+    "january": "jan", "february": "feb", "march": "mar", "april": "apr", "june": "jun",
+    "july": "jul", "august": "aug", "september": "sep", "sept": "sep",
+    "october": "oct", "november": "nov", "december": "dec",
+}
+_WEEKDAY_CANON = {
+    "monday": "mon", "tuesday": "tue", "wednesday": "wed", "thursday": "thu",
+    "friday": "fri", "saturday": "sat", "sunday": "sun",
+}
+
+FUZZY_MATCH_THRESHOLD = 0.82
+
+
+def _strict_token_signature(raw: str) -> Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[str, ...]]:
+    """Extract digits, currency markers, and date tokens for strict equality checks during fuzzy matching."""
+    norm = unicodedata.normalize("NFKC", raw).translate(_TRANSLATION)
+    num_clean = _THOUSAND_COMMA_RE.sub("", norm)
+    digits = tuple(_NUMBER_TOKEN_RE.findall(num_clean))
+
+    currencies: List[str] = []
+    for m in _CURRENCY_TOKEN_RE.finditer(norm):
+        tok = m.group(0).lower().rstrip("s")
+        if tok in ("rs.", "rs"):
+            tok = "rs"
+        currencies.append(tok)
+
+    date_tokens: List[str] = []
+    for m in _DATE_UNIT_RE.finditer(norm):
+        tok = m.group(0).lower()
+        tok = _MONTH_CANON.get(tok, _WEEKDAY_CANON.get(tok, tok))
+        if tok in ("days", "weeks", "months", "years"):
+            tok = tok[:-1]
+        date_tokens.append(tok)
+
+    return digits, tuple(currencies), tuple(date_tokens)
+
+
+def _strip_punct_for_fuzzy(raw: str) -> str:
+    norm = unicodedata.normalize("NFKC", raw).translate(_TRANSLATION).lower()
+    norm = _THOUSAND_COMMA_RE.sub("", norm)
+    cleaned = re.sub(r"[^a-z0-9$€£₹\s]+", " ", norm)
+    return _WS_RE.sub(" ", cleaned).strip()
+
+
+def _find_fuzzy_quote_span(
+    quote: str,
+    text: str,
+    source: QuoteSource,
+    used_ranges: Optional[Set[Tuple[QuoteSource, int, int]]] = None,
+    threshold: float = FUZZY_MATCH_THRESHOLD,
+) -> Optional[QuoteSpan]:
+    """
+    Bounded fuzzy fallback tolerating whitespace, punctuation, and minor wording tweaks ONLY
+    when digits, currency markers, and date/time tokens match strictly identically.
+    """
+    q_stripped = _strip_punct_for_fuzzy(quote)
+    q_words = q_stripped.split()
+    if len(q_words) < 2 or len(q_stripped) < 6:
+        return None
+
+    q_sig = _strict_token_signature(quote)
+    best_score = 0.0
+    best_span: Optional[QuoteSpan] = None
+
+    # Scan line/sentence segments so fuzzy windows never cross newline/sentence boundaries
+    for seg_match in re.finditer(r"[^\n.!?;]+", text):
+        seg_start = seg_match.start()
+        seg_text = seg_match.group(0)
+        tokens = [(m.group(0), seg_start + m.start(), seg_start + m.end()) for m in _WORD_SPAN_RE.finditer(seg_text)]
+        if len(tokens) < 2:
+            continue
+
+        min_w = max(2, len(q_words) - 2)
+        max_w = min(len(tokens), len(q_words) + 3)
+        for i in range(len(tokens)):
+            for wlen in range(min_w, max_w + 1):
+                if i + wlen > len(tokens):
+                    break
+                orig_start = tokens[i][1]
+                orig_end = tokens[i + wlen - 1][2]
+                if used_ranges and (source, orig_start, orig_end) in used_ranges:
+                    continue
+                cand_raw = text[orig_start:orig_end]
+                if _strict_token_signature(cand_raw) != q_sig:
+                    continue
+                cand_stripped = _strip_punct_for_fuzzy(cand_raw)
+                if not cand_stripped:
+                    continue
+                ratio = SequenceMatcher(None, q_stripped, cand_stripped).ratio()
+                if ratio >= threshold and ratio > best_score:
+                    best_score = ratio
+                    best_span = QuoteSpan(
+                        start=orig_start,
+                        end=orig_end,
+                        source=source,
+                        text=cand_raw,
+                    )
+
+    return best_span
 
 
 def _build_norm_index(text: str) -> Tuple[str, List[int]]:
@@ -110,29 +225,36 @@ def find_quote_span(
     text: str,
     source: QuoteSource,
     used_ranges: Optional[Set[Tuple[QuoteSource, int, int]]] = None,
+    allow_fuzzy: bool = True,
 ) -> Optional[QuoteSpan]:
-    """Find first unused (or first) verbatim occurrence of quote in text."""
+    """Find first unused verbatim occurrence of quote in text, with strict fuzzy fallback."""
     spans = find_all_quote_spans(quote, text, source)
-    if not spans:
-        return None
-    if used_ranges:
-        for sp in spans:
-            if (source, sp.start, sp.end) not in used_ranges:
-                return sp
-    return spans[0]
+    if spans:
+        if used_ranges:
+            for sp in spans:
+                if (source, sp.start, sp.end) not in used_ranges:
+                    return sp
+        return spans[0]
+    if allow_fuzzy:
+        return _find_fuzzy_quote_span(quote, text, source, used_ranges=used_ranges)
+    return None
 
 
-def verify_quote(
+def verify_quote_with_match_type(
     quote: Optional[str],
     request_text: str,
     reply_text: Optional[str] = None,
     prefer_source: Optional[QuoteSource] = None,
     used_ranges: Optional[Set[Tuple[QuoteSource, int, int]]] = None,
     named_sources: Optional[List[Tuple[QuoteSource, str]]] = None,
-) -> Optional[QuoteSpan]:
-    """Verify that quote exists verbatim within a single source message (never crossing boundaries)."""
+    allow_fuzzy: bool = True,
+) -> Tuple[Optional[QuoteSpan], Literal["exact", "fuzzy", "none"]]:
+    """
+    Verify quote within a single source message and return (QuoteSpan | None, match_type).
+    Exact match returns 'exact'; fuzzy fallback returns 'fuzzy' (for review only, never Confirmed).
+    """
     if not quote:
-        return None
+        return None, "none"
 
     if named_sources is not None:
         order = list(named_sources)
@@ -147,7 +269,39 @@ def verify_quote(
 
     for src, txt in order:
         if txt:
-            span = find_quote_span(quote, txt, src, used_ranges=used_ranges)
+            span = find_quote_span(
+                quote, txt, src, used_ranges=used_ranges, allow_fuzzy=False
+            )
             if span is not None:
-                return span
-    return None
+                return span, "exact"
+    if allow_fuzzy:
+        for src, txt in order:
+            if txt:
+                span = find_quote_span(
+                    quote, txt, src, used_ranges=used_ranges, allow_fuzzy=True
+                )
+                if span is not None:
+                    return span, "fuzzy"
+    return None, "none"
+
+
+def verify_quote(
+    quote: Optional[str],
+    request_text: str,
+    reply_text: Optional[str] = None,
+    prefer_source: Optional[QuoteSource] = None,
+    used_ranges: Optional[Set[Tuple[QuoteSource, int, int]]] = None,
+    named_sources: Optional[List[Tuple[QuoteSource, str]]] = None,
+    allow_fuzzy: bool = True,
+) -> Optional[QuoteSpan]:
+    """Verify that quote exists verbatim (or passes strict fuzzy match) within a single source message."""
+    span, _ = verify_quote_with_match_type(
+        quote,
+        request_text,
+        reply_text=reply_text,
+        prefer_source=prefer_source,
+        used_ranges=used_ranges,
+        named_sources=named_sources,
+        allow_fuzzy=allow_fuzzy,
+    )
+    return span

@@ -28,6 +28,7 @@ export function TraceabilityPanel({
 
   const totalCount = entries.length;
   const confirmedCount = entries.filter((e) => e.classification === "confirmed").length;
+  const assumptionCount = entries.filter((e) => e.classification === "assumption").length;
   const unclearCount = entries.filter((e) => e.classification === "unclear").length;
   const missingCount = entries.filter((e) => e.classification === "missing").length;
   const withoutEvidenceCount = entries.filter((e) => !e.supporting_evidence).length;
@@ -44,7 +45,7 @@ export function TraceabilityPanel({
           </p>
         </div>
         <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-          {(["all", "confirmed", "unclear", "missing"] as const).map((k) => (
+          {(["all", "confirmed", "assumption", "unclear", "missing"] as const).map((k) => (
             <Chip key={k} active={filter === k} onClick={() => setFilter(k)}>
               {k === "all" ? `All (${totalCount})` : `${k} (${entries.filter((e) => e.classification === k).length})`}
             </Chip>
@@ -52,7 +53,7 @@ export function TraceabilityPanel({
         </div>
       </div>
 
-      {/* 6 Traceability Summary Metrics */}
+      {/* Traceability Summary Metrics */}
       <div
         aria-label="Traceability dashboard summary"
         style={{
@@ -65,6 +66,7 @@ export function TraceabilityPanel({
         {[
           { label: "Total requirements", value: totalCount },
           { label: "Confirmed requirements", value: confirmedCount },
+          { label: "Assumptions", value: assumptionCount },
           { label: "Unclear requirements", value: unclearCount },
           { label: "Missing requirements", value: missingCount },
           { label: "Without evidence", value: withoutEvidenceCount },

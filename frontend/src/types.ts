@@ -34,9 +34,10 @@ export interface EvidenceSummary {
   latency_ms: number;
 }
 
-export type ItemStatus = "confirmed" | "unclear" | "missing";
+export type ItemStatus = "confirmed" | "assumption" | "unclear" | "missing";
 export type DisplayStatus =
   | "confirmed"
+  | "assumption"
   | "unclear"
   | "missing"
   | "needs_check"
@@ -76,6 +77,10 @@ export interface ReviewItem {
   is_context?: boolean;
   deliverable_group?: string | null;
   normalized_value?: number | null;
+  normalized_unit?: string | null;
+  normalized_display?: string | null;
+  quote_verified?: boolean;
+  quote_flag?: string | null;
   speaker?: string | null;
   turn_index?: number | null;
   is_quoted?: boolean;
@@ -112,6 +117,7 @@ export interface BriefField {
   value: string;
   status: "confirmed" | "to_be_confirmed";
   quotes: string[];
+  normalized_display?: string | null;
   unclear_hint?: string | null;
   unclear_quote?: string | null;
   section?: string | null;
@@ -296,6 +302,7 @@ export interface LanguageNotice {
 export type RiskLevel = "critical" | "high" | "medium" | "low";
 export type VerificationState =
   | "verified_quote"
+  | "assumption_unverified"
   | "not_stated"
   | "conflict_or_disagreement"
   | "superseded"

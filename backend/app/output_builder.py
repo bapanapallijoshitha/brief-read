@@ -114,6 +114,7 @@ def build_brief(items: List[ReviewItem]) -> List[BriefField]:
     """Build the draft brief strictly from verified confirmed items. Unresolved fields store empty values with optional client hints."""
     confirmed_by_field: Dict[str, List[ReviewItem]] = {}
     unclear_by_field: Dict[str, List[ReviewItem]] = {}
+    assumption_by_field: Dict[str, List[ReviewItem]] = {}
     for it in items:
         if it.superseded_by is not None or it.resolved_by_reply:
             continue
@@ -121,8 +122,11 @@ def build_brief(items: List[ReviewItem]) -> List[BriefField]:
             it.display_status != "needs_check"
             and (it.status == "confirmed" or it.is_context)
             and not it.negation_detected
+            and it.quote_verified
         ):
             confirmed_by_field.setdefault(it.field, []).append(it)
+        elif it.status == "assumption":
+            assumption_by_field.setdefault(it.field, []).append(it)
         elif it.status == "unclear" and not it.is_context:
             unclear_by_field.setdefault(it.field, []).append(it)
 
@@ -162,6 +166,7 @@ def build_brief(items: List[ReviewItem]) -> List[BriefField]:
 
             seen_vals: List[str] = []
             quotes: List[str] = []
+            norm_displays: List[str] = []
             for m in matched:
                 val = _clean_confirmed_display(m)
                 if multi_deliverable and m.deliverable_group and field_name != "project_type":
@@ -170,6 +175,8 @@ def build_brief(items: List[ReviewItem]) -> List[BriefField]:
                     seen_vals.append(val)
                 if m.quote:
                     quotes.append(m.quote)
+                if m.normalized_display and m.normalized_display not in norm_displays:
+                    norm_displays.append(m.normalized_display)
             brief.append(
                 BriefField(
                     field=field_name,
@@ -177,25 +184,28 @@ def build_brief(items: List[ReviewItem]) -> List[BriefField]:
                     value="; ".join(seen_vals),
                     status="confirmed",
                     quotes=quotes,
+                    normalized_display="; ".join(norm_displays) if norm_displays else None,
                     section=section,
                     edited_by_user=any(m.detected_by == "user" or m.source == "user" for m in matched),
                 )
             )
         else:
             u_list = unclear_by_field.get(field_name, [])
-            u_quote = next((u.quote for u in u_list if u.quote), None)
-            u_hint = (
-                f'Client said "{u_quote}". {_FIELD_NEED_TEMPLATE.get(field_name, "Needs clarification.")}'
-                if u_quote
-                else None
-            )
+            a_list = assumption_by_field.get(field_name, [])
+            u_quote = next((u.quote for u in u_list if u.quote and u.quote_verified), None)
+            if u_quote:
+                u_hint = f'Client said "{u_quote}". {_FIELD_NEED_TEMPLATE.get(field_name, "Needs clarification.")}'
+            elif a_list:
+                u_hint = "Assumption flagged (quote not verified) — confirm with client."
+            else:
+                u_hint = None
             brief.append(
                 BriefField(
                     field=field_name,
                     label=meta.brief_label,
                     value="",
                     status="to_be_confirmed",
-                    quotes=[u.quote for u in u_list if u.quote],
+                    quotes=[u.quote for u in u_list if u.quote and u.quote_verified],
                     unclear_hint=u_hint,
                     unclear_quote=u_quote,
                     section=section,
@@ -235,22 +245,26 @@ def build_checklist(items: List[ReviewItem]) -> Tuple[List[ChecklistItem], List[
                         )
                     )
 
-    # Anything unclear or missing in core fields belongs in still-to-confirm
+    # Anything unclear, assumption, or missing in core fields belongs in still-to-confirm
     seen_pending: set[FieldName] = set()
     for it in items:
         if it.is_context or it.category == "context" or it.superseded_by is not None or it.resolved_by_reply:
             continue
-        if it.status in ("unclear", "missing") or it.display_status == "needs_check":
-            if it.field in fields_with_confirmed and it.status == "unclear" and not it.negation_detected and it.display_status != "needs_check":
+        if it.status in ("unclear", "assumption", "missing") or it.display_status == "needs_check":
+            if it.field in fields_with_confirmed and it.status in ("unclear", "assumption") and not it.negation_detected and it.display_status != "needs_check":
                 # Confirmed in reply or elsewhere in request
                 continue
             if it.field not in seen_pending:
                 seen_pending.add(it.field)
                 meta = FIELD_META[it.field]
                 short_need = _FIELD_NEED_TEMPLATE.get(it.field, meta.missing_reason)
-                if it.quote:
-                    detail = f' (clarify "{it.quote}")'
-                    reason_txt = f'Client said "{it.quote}". {short_need}'
+                safe_quote = it.quote if (it.quote and it.quote_verified) else None
+                if it.status == "assumption":
+                    detail = " (assumption — quote not verified)"
+                    reason_txt = "Unverified assumption (quote not verified) — confirm with client."
+                elif safe_quote:
+                    detail = f' (clarify "{safe_quote}")'
+                    reason_txt = f'Client said "{safe_quote}". {short_need}'
                 else:
                     detail = ""
                     reason_txt = meta.missing_reason
@@ -259,7 +273,7 @@ def build_checklist(items: List[ReviewItem]) -> Tuple[List[ChecklistItem], List[
                         id=f"tbc-{it.field}",
                         text=f"{meta.checklist_to_confirm}{detail}",
                         checked=False,
-                        quote=it.quote,
+                        quote=safe_quote,
                         source=it.quote_span.source if it.quote_span else None,
                         status="to_confirm",
                         field=it.field,
@@ -378,7 +392,7 @@ def build_questions(
     # 2. Ambiguous correction confirmation & unclear items
     seen_non_neg_fields: set[FieldName] = set(conflict_fields)
     unclear_items = [it for it in active_items if it.status == "unclear" and not it.is_context]
-    missing_items = [it for it in active_items if it.status == "missing" and not it.is_context]
+    missing_items = [it for it in active_items if it.status in ("missing", "assumption") and not it.is_context]
 
     for it in unclear_items:
         # Skip non-negated vague question if field already explicitly confirmed elsewhere
@@ -595,10 +609,12 @@ def compute_readiness_score(
             "unclear" if it.display_status == "needs_check" else it.status
         )
         cur = status_by_field.get(it.field)
-        if effective_status == "confirmed" and not it.negation_detected:
+        if it.status == "confirmed" and not it.negation_detected:
             status_by_field[it.field] = "confirmed"
         elif effective_status == "unclear" and cur != "confirmed":
             status_by_field[it.field] = "unclear"
+        elif effective_status == "assumption" and cur not in ("confirmed", "unclear"):
+            status_by_field[it.field] = "assumption"
         elif cur is None:
             status_by_field[it.field] = effective_status
 
@@ -607,7 +623,15 @@ def compute_readiness_score(
     for field_name in CORE_FIELDS_ORDER:
         meta = FIELD_META[field_name]
         st = status_by_field.get(field_name, "missing")
-        factor = 1.0 if st == "confirmed" else 0.4 if st == "unclear" else 0.0
+        factor = (
+            1.0
+            if st == "confirmed"
+            else 0.4
+            if st == "unclear"
+            else 0.2
+            if st == "assumption"
+            else 0.0
+        )
         earned = round(meta.weight * factor, 1)
         raw_earned += earned
         breakdown.append(
@@ -732,7 +756,7 @@ def compute_readiness_score(
         grade = "Not ready — clarify before quoting"
 
     formula = (
-        "Sum of 9 core decisions (Confirmed = 100% weight, Unclear = 40%, Missing = 0%), "
+        "Sum of 9 core decisions (Confirmed = 100% weight, Unclear = 40%, Assumption = 20%, Missing = 0%), "
         "minus 8 pts per conflict and 3 pts per red flag."
     )
 
@@ -776,6 +800,9 @@ def build_reply_diff(
                 ):
                     best_map[it.field] = it
             elif it.status == "unclear":
+                if cur is None or cur.status in ("missing", "assumption"):
+                    best_map[it.field] = it
+            elif it.status == "assumption":
                 if cur is None or cur.status == "missing":
                     best_map[it.field] = it
             elif cur is None:

@@ -146,23 +146,70 @@ def build_traceability(
     request_text: str,
     reply_sources: Dict[QuoteSource, str],
     brief: List[BriefField],
+    previous_traceability: Optional[List[TraceabilityEntry]] = None,
 ) -> List[TraceabilityEntry]:
-    """Build complete per-requirement traceability records anchored to exact source sentences."""
+    """Build per-requirement traceability records, keeping REQ IDs stable across edits and matched replies."""
     brief_map: Dict[str, BriefField] = {bf.field: bf for bf in brief}
     all_texts: Dict[QuoteSource, str] = {"request": request_text, **reply_sources}
     project_type_val = brief_map.get("project_type").value if brief_map.get("project_type") else ""
     entries: List[TraceabilityEntry] = []
     seen_sigs: Dict[str, str] = {}
 
-    for idx, it in enumerate(items, start=1):
-        req_code = f"REQ-{idx:03d}"
+    prev_by_item_id: Dict[str, str] = {}
+    prev_missing_by_field: Dict[str, str] = {}
+    prev_unclear_by_field: Dict[str, str] = {}
+    max_seq = 0
+    for ptr in previous_traceability or []:
+        m_num = re.search(r"REQ-(\d+)", ptr.req_code or "")
+        if m_num:
+            max_seq = max(max_seq, int(m_num.group(1)))
+        prev_by_item_id[ptr.item_id] = ptr.req_code
+        if ptr.item_id.startswith("missing-"):
+            prev_missing_by_field[ptr.field] = ptr.req_code
+        elif ptr.classification in ("unclear", "assumption"):
+            prev_unclear_by_field.setdefault(ptr.field, ptr.req_code)
+
+    active_ids = {it.id for it in items}
+    assigned_codes: Dict[int, str] = {}
+    used_codes: set[str] = set()
+
+    # Pass 1: preserve exact item_id or resolved previous requirement slot matches
+    for idx, it in enumerate(items):
+        code = prev_by_item_id.get(it.id)
+        if not code and it.quote_span and it.quote_span.source != "request":
+            if f"missing-{it.field}" not in active_ids and it.field in prev_missing_by_field:
+                cand = prev_missing_by_field[it.field]
+                if cand not in used_codes:
+                    code = cand
+            elif it.field in prev_unclear_by_field and prev_unclear_by_field[it.field] not in used_codes:
+                code = prev_unclear_by_field[it.field]
+        if code and code not in used_codes:
+            assigned_codes[idx] = code
+            used_codes.add(code)
+
+    # Pass 2: assign sequential codes (continuing above previous max_seq) only to new items
+    next_seq = max_seq + 1 if previous_traceability else 1
+    for idx, _it in enumerate(items):
+        if idx in assigned_codes:
+            continue
+        while f"REQ-{next_seq:03d}" in used_codes:
+            next_seq += 1
+        code = f"REQ-{next_seq:03d}"
+        assigned_codes[idx] = code
+        used_codes.add(code)
+        next_seq += 1
+
+    for idx, it in enumerate(items):
+        req_code = assigned_codes[idx]
         src: Optional[QuoteSource] = it.quote_span.source if it.quote_span else None
         src_text = all_texts.get(src, request_text) if src else ""
 
-        if it.quote_span and src_text:
+        if it.quote_span and src_text and it.quote_verified:
             orig_sentence = extract_enclosing_sentence(
                 src_text, it.quote_span.start, it.quote_span.end
             ) or it.quote or ""
+        elif it.status == "assumption" or not it.quote_verified:
+            orig_sentence = "Quote not verified in client message"
         elif it.quote:
             orig_sentence = it.quote
         else:
@@ -170,6 +217,8 @@ def build_traceability(
 
         if it.status == "missing":
             ver_status: VerificationState = "not_stated"
+        elif it.status == "assumption" or not it.quote_verified:
+            ver_status = "assumption_unverified"
         elif it.superseded_by is not None:
             ver_status = "superseded"
         elif it.display_status == "needs_check" or it.disagreement:
@@ -183,7 +232,7 @@ def build_traceability(
             usr_status: UserReviewState = (
                 "confirmed_by_user" if it.status == "confirmed" else "edited_by_user"
             )
-        elif it.needs_user_check or it.status in ("unclear", "missing") or it.display_status == "needs_check":
+        elif it.needs_user_check or it.status in ("unclear", "assumption", "missing") or it.display_status == "needs_check":
             usr_status = "pending_review"
         else:
             usr_status = "verified_auto"
@@ -252,7 +301,7 @@ def build_traceability(
                 original_sentence=orig_sentence,
                 extracted_requirement=it.summary,
                 classification=it.status,
-                supporting_evidence=it.quote,
+                supporting_evidence=it.quote if it.quote_verified else None,
                 source=src,
                 span_start=it.quote_span.start if it.quote_span else None,
                 span_end=it.quote_span.end if it.quote_span else None,
@@ -418,11 +467,18 @@ def build_risk_report(
                 f"Confirm {it.field_label.lower()} with the client.",
             ),
         )
-        what_txt = (
-            f'Client wrote "{it.quote}" ({it.note or "subjective or ambiguous"})'
-            if it.quote
-            else (it.note or f"{it.field_label} was not mentioned in the client request.")
-        )
+        if it.status == "assumption":
+            what_txt = it.note or f"{it.field_label} was suggested without a verified verbatim quote (quote not verified)."
+            ev_txt = "Quote not verified — unverified assumption"
+        elif not it.quote_verified:
+            what_txt = it.note or f"{it.field_label} has an unverified candidate quote (quote not verified)."
+            ev_txt = "Quote not verified"
+        elif it.quote and it.quote_verified:
+            what_txt = f'Client wrote "{it.quote}" ({it.note or "subjective or ambiguous"})'
+            ev_txt = f'"{it.quote}"'
+        else:
+            what_txt = it.note or f"{it.field_label} was not mentioned in the client request."
+            ev_txt = "Not stated in client request"
         sq_id = q_by_field.get(it.field)
         sq_txt = q_text_by_field.get(it.field) or FIELD_META[it.field].missing_question
         risks.append(
@@ -434,8 +490,8 @@ def build_risk_report(
                 field_label=it.field_label,
                 severity=sev,
                 impact_areas=areas,
-                evidence=f'"{it.quote}"' if it.quote else "Not stated in client request",
-                quote=it.quote,
+                evidence=ev_txt,
+                quote=it.quote if it.quote_verified else None,
                 source=it.quote_span.source if it.quote_span else None,
                 what_is_missing_or_unclear=what_txt,
                 why_important=why_imp,
@@ -592,6 +648,8 @@ def compute_quality_categories(
             status_by_field[it.field] = "unclear"
             if it.quote and it.field not in quote_by_field:
                 quote_by_field[it.field] = it.quote
+        elif eff == "assumption" and cur not in ("confirmed", "unclear"):
+            status_by_field[it.field] = "assumption"
         elif cur is None:
             status_by_field[it.field] = eff
 
@@ -608,6 +666,9 @@ def compute_quality_categories(
                 ratios.append(0.4)
                 q = quote_by_field.get(f)
                 uncl.append(f'{lbl} ("{q}")' if q else lbl)
+            elif st == "assumption":
+                ratios.append(0.2)
+                uncl.append(f"{lbl} (assumption — quote not verified)")
             elif st == "missing":
                 ratios.append(0.0)
                 miss.append(lbl)
@@ -638,7 +699,15 @@ def compute_quality_categories(
         if conflict_fields & set(f_list):
             ratio = max(0.0, ratio - 0.25)
         earned = round(weight * ratio, 1)
-        st: ItemStatus = "confirmed" if ratio >= 0.85 else "unclear" if ratio > 0.0 else "missing"
+        st: ItemStatus = (
+            "confirmed"
+            if ratio >= 0.85
+            else "unclear"
+            if ratio >= 0.35
+            else "assumption"
+            if ratio > 0.0
+            else "missing"
+        )
         pct = round((earned / weight) * 100)
         expl = f"{earned:g}/{weight} pts ({pct}%) based strictly on verified client quotes."
         if conflict_fields & set(f_list):

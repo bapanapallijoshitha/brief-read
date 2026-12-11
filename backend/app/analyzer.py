@@ -6,8 +6,21 @@ from typing import Dict, List, Optional, Tuple
 from .conflict_detector import detect_conflicts
 from .intelligence import build_risk_report, build_traceability
 from .lexicon import CORE_FIELDS_ORDER, FIELD_META
-from .llm_adapter import PROMPT_VERSION, REQUEST_ID_CTX, extract_with_gemini, extract_with_groq, sanitize_error_text
-from .normalizer import detect_language_notice, normalize_optional_text, normalize_text
+from .llm_adapter import (
+    PROMPT_VERSION,
+    REQUEST_ID_CTX,
+    TOTAL_LLM_BUDGET_SECONDS,
+    extract_with_gemini,
+    extract_with_groq,
+    sanitize_error_text,
+)
+from .normalizer import (
+    detect_language_notice,
+    normalize_currency_info,
+    normalize_date_info,
+    normalize_optional_text,
+    normalize_text,
+)
 from .output_builder import (
     build_brief,
     build_checklist,
@@ -16,7 +29,7 @@ from .output_builder import (
     build_reply_diff,
     compute_readiness_score,
 )
-from .quote_verifier import verify_quote
+from .quote_verifier import verify_quote, verify_quote_with_match_type
 from .rule_engine import detect_spam_signals, run_rule_engine
 from .schemas import (
     AnalyzeRequest,
@@ -166,9 +179,59 @@ def _best_field_status(items: List[ReviewItem]) -> Dict[FieldName, ItemStatus]:
             best[it.field] = "confirmed"
         elif it.status == "unclear" and cur != "confirmed":
             best[it.field] = "unclear"
+        elif it.status == "assumption" and cur not in ("confirmed", "unclear"):
+            best[it.field] = "assumption"
         elif cur is None:
             best[it.field] = it.status
     return best
+
+
+def _preserve_stable_item_ids(
+    items: List[ReviewItem],
+    prev_items: List[ReviewItem],
+) -> None:
+    """Keep existing item IDs stable across edits/replies; only newly added items receive new IDs."""
+    used_ids: set[str] = {it.id for it in items}
+    id_remap: Dict[str, str] = {}
+    prev_by_sig: Dict[Tuple[str, Optional[str], str], str] = {}
+    prev_missing_by_field: Dict[str, str] = {}
+
+    for pit in prev_items:
+        if pit.status == "missing" and pit.id.startswith("missing-"):
+            prev_missing_by_field[pit.field] = pit.id
+        elif pit.quote_span and pit.quote:
+            sig = (pit.field, pit.quote_span.source, pit.quote.strip().lower())
+            prev_by_sig.setdefault(sig, pit.id)
+
+    for it in items:
+        old_id = it.id
+        if it.quote_span and it.quote:
+            sig = (it.field, it.quote_span.source, it.quote.strip().lower())
+            target_id = prev_by_sig.get(sig)
+            if target_id and target_id != old_id and target_id not in used_ids:
+                used_ids.discard(old_id)
+                used_ids.add(target_id)
+                it.id = target_id
+                id_remap[old_id] = target_id
+                continue
+        if (
+            it.quote_span
+            and it.quote_span.source != "request"
+            and it.field in prev_missing_by_field
+        ):
+            target_id = prev_missing_by_field[it.field]
+            if target_id not in used_ids:
+                used_ids.discard(old_id)
+                used_ids.add(target_id)
+                it.id = target_id
+                id_remap[old_id] = target_id
+
+    if id_remap:
+        for it in items:
+            if it.superseded_by in id_remap:
+                it.superseded_by = id_remap[it.superseded_by]
+            if it.resolved_by_item_id in id_remap:
+                it.resolved_by_item_id = id_remap[it.resolved_by_item_id]
 
 
 logger = logging.getLogger(__name__)
@@ -233,7 +296,7 @@ def _apply_reply_diff(
 
         if is_from_reply and not copy_it.superseded_by and not copy_it.resolved_by_reply:
             copy_it.previous_status = copy_it.previous_status or p_st
-            if p_st in ("missing", "unclear") and copy_it.status == "confirmed":
+            if p_st in ("missing", "unclear", "assumption") and copy_it.status == "confirmed":
                 copy_it.change_type = "resolved"
                 resolved_count += 1
             elif copy_it.change_type == "updated" or (
@@ -311,10 +374,17 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
         attempted_providers: List[str] = []
         rid = REQUEST_ID_CTX.get()
         try:
+            ai_deadline = time.monotonic() + TOTAL_LLM_BUDGET_SECONDS
+
             def _call_provider(fn):
-                if norm_replies:
-                    return fn(norm_request, None, replies_list=norm_replies)
-                return fn(norm_request, norm_reply)
+                try:
+                    if norm_replies:
+                        return fn(norm_request, None, replies_list=norm_replies, deadline_monotonic=ai_deadline)
+                    return fn(norm_request, norm_reply, deadline_monotonic=ai_deadline)
+                except TypeError:
+                    if norm_replies:
+                        return fn(norm_request, None, replies_list=norm_replies)
+                    return fn(norm_request, norm_reply)
 
             raw_llm_items, succeeded, groq_model, groq_reason, groq_code = _call_provider(extract_with_groq)
             if groq_code not in ("no_key", "disabled"):
@@ -398,24 +468,92 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
                     ("request", norm_request)
                 ]
                 for idx, raw_it in enumerate(raw_llm_items, start=1):
-                    span = verify_quote(
+                    span, match_type = verify_quote_with_match_type(
                         raw_it.quote,
                         norm_request,
                         norm_reply,
                         used_ranges=used_ranges,
                         named_sources=named_sources,
                     )
-                    if span is None:
-                        verification.llm_dropped_unverified += 1
-                        verification.dropped_quotes.append(raw_it.quote)
-                        continue
-                    used_ranges.add((span.source, span.start, span.end))
-
                     meta = FIELD_META[raw_it.field]
                     rc: ReasonCode = getattr(raw_it, "reason_code", None) or (
                         "explicit" if raw_it.status == "confirmed" else "vague_term"
                     )
                     cue = getattr(raw_it, "cue_word", None)
+                    if span is None or match_type == "none":
+                        verification.llm_dropped_unverified += 1
+                        verification.dropped_quotes.append(raw_it.quote)
+                        verified_llm_items.append(
+                            ReviewItem(
+                                id=f"llm-{idx}",
+                                category=raw_it.category,
+                                field=raw_it.field,
+                                field_label=meta.label,
+                                status="assumption",
+                                display_status="assumption",
+                                summary=f"{meta.label}: assumption (quote not verified)",
+                                quote=None,
+                                quote_span=None,
+                                quote_verified=False,
+                                quote_flag="quote not verified",
+                                detected_by="llm",
+                                source="model",
+                                reason_code="missing_value",
+                                cue_word=cue,
+                                confidence="check",
+                                negation_detected=False,
+                                needs_user_check=True,
+                                note=(
+                                    "Quote not verified in original message — downgraded to Assumption "
+                                    "and withheld from Brief until confirmed with client."
+                                ),
+                            )
+                        )
+                        continue
+                    used_ranges.add((span.source, span.start, span.end))
+
+                    norm_val: Optional[float] = None
+                    norm_unit: Optional[str] = None
+                    norm_disp: Optional[str] = None
+                    if raw_it.field == "budget":
+                        norm_val, norm_unit, norm_disp = normalize_currency_info(span.text)
+                    elif raw_it.field == "deadline":
+                        norm_val, norm_unit, norm_disp = normalize_date_info(span.text)
+
+                    if match_type == "fuzzy":
+                        # Fuzzy match only locates a candidate phrase for review — NEVER mark Confirmed.
+                        verification.llm_dropped_unverified += 1
+                        verified_llm_items.append(
+                            ReviewItem(
+                                id=f"llm-{idx}",
+                                category=raw_it.category,
+                                field=raw_it.field,
+                                field_label=meta.label,
+                                status="unclear",
+                                display_status="unclear",
+                                summary=f"{meta.label}: possible match (review quote)",
+                                quote=span.text,
+                                quote_span=span,
+                                quote_verified=False,
+                                quote_flag="quote not verified",
+                                detected_by="llm",
+                                source="model",
+                                reason_code="vague_term",
+                                cue_word=cue,
+                                confidence="check",
+                                negation_detected=False,
+                                needs_user_check=True,
+                                normalized_value=norm_val,
+                                normalized_unit=norm_unit,
+                                normalized_display=norm_disp,
+                                note=(
+                                    "Fuzzy match located a candidate span for review only; "
+                                    "quote not verified verbatim so never auto-confirmed."
+                                ),
+                            )
+                        )
+                        continue
+
                     tpl_summary, tpl_note = _template_summary_and_note(
                         raw_it.field, raw_it.status, span.text, rc, cue
                     )
@@ -429,6 +567,7 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
                             summary=tpl_summary,
                             quote=span.text,
                             quote_span=span,
+                            quote_verified=True,
                             detected_by="llm",
                             source="model",
                             reason_code=rc,
@@ -436,10 +575,15 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
                             confidence="check" if rc in ("negated", "hedged") else "medium",
                             negation_detected=(rc == "negated"),
                             needs_user_check=rc in ("negated", "hedged"),
+                            normalized_value=norm_val,
+                            normalized_unit=norm_unit,
+                            normalized_display=norm_disp,
                             note=tpl_note,
                         )
                     )
-                verification.llm_verified_items = len(verified_llm_items)
+                verification.llm_verified_items = sum(
+                    1 for it in verified_llm_items if it.quote_verified
+                )
             else:
                 verification.analysis_mode = (
                     "rules_only" if fallback_code == "disabled" else "hybrid_fallback"
@@ -536,6 +680,8 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
     # Step 5: Conflict detection & display status propagation (needs_check / superseded / resolved_by_reply)
     conflicts = detect_conflicts(all_items, norm_request, "\n".join(txt for _, txt in named_replies))
     _apply_display_statuses(all_items, conflicts)
+    if previous_analysis is not None:
+        _preserve_stable_item_ids(all_items, previous_analysis.review_items)
 
     # Step 6: Build outputs strictly from verified confirmed items + ranked questions
     brief = build_brief(all_items)
@@ -555,7 +701,8 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
         spam_report=spam_report,
     )
     reply_src_map: Dict[QuoteSource, str] = {src: txt for src, txt in named_replies if txt}
-    traceability = build_traceability(all_items, norm_request, reply_src_map, brief)
+    prev_tr = previous_analysis.traceability if previous_analysis else None
+    traceability = build_traceability(all_items, norm_request, reply_src_map, brief, previous_traceability=prev_tr)
     risk_report = build_risk_report(all_items, conflicts, red_flags, spam_report, questions)
 
     reply_summary: Optional[ReplySummaryStats] = None
@@ -582,7 +729,7 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
     non_missing = [it for it in all_items if it.status != "missing"]
     evidence = EvidenceSummary(
         rules_only=sum(1 for it in non_missing if it.source == "rules"),
-        model_only=sum(1 for it in non_missing if it.source == "model"),
+        model_only=sum(1 for it in non_missing if it.source == "model" and it.quote_verified),
         both=sum(1 for it in non_missing if it.source == "both"),
         discarded_unverified=verification.llm_dropped_unverified,
         disagreements=sum(1 for it in all_items if it.disagreement),
@@ -647,9 +794,10 @@ def recompute_from_edits(payload: RecomputeRequest) -> AnalyzeResponse:
         questions,
         has_replies=bool(norm_replies or norm_reply),
     )
+    has_replies_for_diff = bool(norm_replies or norm_reply)
     reply_diff = (
         build_reply_diff(payload.items, payload.previous_analysis.review_items)
-        if payload.previous_analysis is not None
+        if (payload.previous_analysis is not None and has_replies_for_diff)
         else []
     )
     spam_rep = payload.spam_report or detect_spam_signals(
@@ -666,13 +814,14 @@ def recompute_from_edits(payload: RecomputeRequest) -> AnalyzeResponse:
             rep_src_map[(["reply_1", "reply_2", "reply_3"][i])] = rt  # type: ignore[index]
     elif norm_reply:
         rep_src_map["reply"] = norm_reply
-    traceability = build_traceability(payload.items, norm_request, rep_src_map, brief)
+    prev_tr = payload.previous_analysis.traceability if payload.previous_analysis else None
+    traceability = build_traceability(payload.items, norm_request, rep_src_map, brief, previous_traceability=prev_tr)
     risk_report = build_risk_report(payload.items, conflicts, payload.red_flags, spam_rep, questions)
 
     non_missing = [it for it in payload.items if it.status != "missing"]
     evidence = EvidenceSummary(
         rules_only=sum(1 for it in non_missing if it.source == "rules"),
-        model_only=sum(1 for it in non_missing if it.source == "model"),
+        model_only=sum(1 for it in non_missing if it.source == "model" and it.quote_verified),
         both=sum(1 for it in non_missing if it.source == "both"),
         discarded_unverified=payload.verification.llm_dropped_unverified if payload.verification else 0,
         disagreements=sum(1 for it in payload.items if it.disagreement),

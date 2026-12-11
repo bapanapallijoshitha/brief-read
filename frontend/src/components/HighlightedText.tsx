@@ -55,6 +55,8 @@ export function HighlightedText({
   for (const item of items) {
     if (
       item.status !== "missing" &&
+      item.status !== "assumption" &&
+      item.quote_verified !== false &&
       item.quote_span &&
       item.quote_span.source === source &&
       item.quote_span.start >= 0 &&

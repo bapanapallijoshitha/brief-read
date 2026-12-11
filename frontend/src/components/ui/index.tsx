@@ -53,6 +53,7 @@ export function Badge({
 
 export type SemanticStatus =
   | "confirmed"
+  | "assumption"
   | "unclear"
   | "missing"
   | "needs_check"
@@ -63,6 +64,7 @@ export type SemanticStatus =
 
 const STATUS_LABEL_MAP: Record<SemanticStatus, string> = {
   confirmed: "Confirmed",
+  assumption: "Assumption",
   unclear: "Unclear",
   missing: "Missing",
   needs_check: "Needs check",
@@ -82,7 +84,7 @@ export function StatusBadge({
   const icon =
     status === "confirmed" ? (
       <CheckCircle2 size={13} aria-hidden="true" />
-    ) : status === "needs_check" || status === "red_flag" ? (
+    ) : status === "needs_check" || status === "red_flag" || status === "assumption" ? (
       <AlertTriangle size={13} aria-hidden="true" />
     ) : status === "unclear" ? (
       <HelpCircle size={13} aria-hidden="true" />
@@ -95,7 +97,7 @@ export function StatusBadge({
     );
 
   return (
-    <span className={`ui-status ui-status-${status} ${className}`.trim()}>
+    <span className={`ui-status ui-status-${status} ${className}`.trim()} aria-label={`Status: ${STATUS_LABEL_MAP[status]}`}>
       {icon}
       <span>{STATUS_LABEL_MAP[status]}</span>
     </span>

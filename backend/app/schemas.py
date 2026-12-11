@@ -56,9 +56,10 @@ LLMReasonCode = Literal[
 ConfidenceLevel = Literal["high", "medium", "check"]
 ItemSource = Literal["rules", "model", "both", "user"]
 
-ItemStatus = Literal["confirmed", "unclear", "missing"]
+ItemStatus = Literal["confirmed", "assumption", "unclear", "missing"]
 DisplayStatus = Literal[
     "confirmed",
+    "assumption",
     "unclear",
     "missing",
     "needs_check",
@@ -110,6 +111,10 @@ class ReviewItem(BaseModel):
     is_context: bool = False
     deliverable_group: Optional[str] = None
     normalized_value: Optional[float] = None
+    normalized_unit: Optional[str] = None
+    normalized_display: Optional[str] = None
+    quote_verified: bool = True
+    quote_flag: Optional[str] = None
     speaker: Optional[str] = None
     turn_index: Optional[int] = None
     is_quoted: bool = False
@@ -154,6 +159,7 @@ class BriefField(BaseModel):
     value: str
     status: Literal["confirmed", "to_be_confirmed"]
     quotes: List[str] = Field(default_factory=list)
+    normalized_display: Optional[str] = None
     unclear_hint: Optional[str] = None
     unclear_quote: Optional[str] = None
     section: Optional[str] = None
@@ -417,7 +423,14 @@ class SpamReport(BaseModel):
 
 
 RiskLevel = Literal["critical", "high", "medium", "low"]
-VerificationState = Literal["verified_quote", "not_stated", "conflict_or_disagreement", "superseded", "user_verified"]
+VerificationState = Literal[
+    "verified_quote",
+    "assumption_unverified",
+    "not_stated",
+    "conflict_or_disagreement",
+    "superseded",
+    "user_verified",
+]
 UserReviewState = Literal["confirmed_by_user", "edited_by_user", "pending_review", "verified_auto"]
 
 

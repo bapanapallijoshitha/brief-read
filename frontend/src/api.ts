@@ -245,8 +245,9 @@ export function formatBriefAsText(analysis: AnalyzeResponse): string {
   }
   for (const field of analysis.brief) {
     const val = displayBriefFieldValue(field);
+    const normTag = field.normalized_display ? ` [Normalized: ${field.normalized_display}]` : "";
     const editedTag = field.edited_by_user ? " (edited by you)" : "";
-    lines.push(`${field.label}: ${val}${editedTag}`);
+    lines.push(`${field.label}: ${val}${normTag}${editedTag}`);
   }
   if (analysis.conflicts.length > 0) {
     lines.push("", "POSSIBLE CONFLICTS TO RESOLVE:");
@@ -319,7 +320,8 @@ export function formatBriefAsMarkdown(
   for (const f of analysis.brief) {
     const statusText = f.status === "confirmed" ? "Confirmed" : "To be confirmed";
     const val = displayBriefFieldValue(f);
-    lines.push(`| ${f.label} | ${val.replace(/\|/g, "\\|")} | ${statusText} |`);
+    const normTag = f.normalized_display ? ` *(Normalized: ${f.normalized_display})*` : "";
+    lines.push(`| ${f.label} | ${val.replace(/\|/g, "\\|")}${normTag} | ${statusText} |`);
   }
 
   lines.push("", "## Deliverables & Scope Checklist", "");

@@ -99,7 +99,7 @@ type MobileSegment =
   | "versions"
   | "scope"
   | "checklist";
-type ReviewFilter = "all" | "red_flags" | "needs_check" | "unclear" | "confirmed" | "superseded" | "missing" | "changed";
+type ReviewFilter = "all" | "red_flags" | "needs_check" | "assumption" | "unclear" | "confirmed" | "superseded" | "missing" | "changed";
 
 const QUESTION_CATEGORY_ORDER: QuestionCategoryGroup[] = [
   "must_answer",
@@ -260,6 +260,7 @@ function getEffectiveSemanticStatus(item: ReviewItem): SemanticStatus {
   if (item.superseded_by || item.display_status === "superseded") return "superseded";
   if (item.is_context || item.category === "context") return "context";
   if (item.display_status === "needs_check") return "needs_check";
+  if (item.status === "assumption" || item.display_status === "assumption") return "assumption";
   if (item.status === "confirmed") return "confirmed";
   if (item.status === "unclear") return "unclear";
   return "missing";
@@ -762,11 +763,12 @@ export default function App() {
       (i) => !i.superseded_by && !i.resolved_by_reply && !i.is_context && i.category !== "context"
     );
     const cCnt = actItems.filter((i) => i.status === "confirmed" && !i.negation_detected && i.display_status !== "needs_check").length;
+    const aCnt = actItems.filter((i) => i.status === "assumption").length;
     const uCnt = actItems.filter((i) => i.status === "unclear" || i.display_status === "needs_check").length;
     const mCnt = actItems.filter((i) => i.status === "missing").length;
     const rfCnt = finalNext.red_flags.length;
     setAnalysisAnnouncement(
-      `${actItems.length} items: ${cCnt} confirmed, ${uCnt} unclear, ${mCnt} missing, ${rfCnt} red flags`
+      `${actItems.length} items: ${cCnt} confirmed, ${aCnt} assumptions, ${uCnt} unclear, ${mCnt} missing, ${rfCnt} red flags`
     );
     if (typeof window !== "undefined") {
       window.requestAnimationFrame(() => window.scrollTo({ top: savedScrollY }));
@@ -1004,7 +1006,7 @@ export default function App() {
         items: updatedItems,
         analysis,
         dismissed_conflict_ids: Array.from(dismissedConflictIds),
-        previous_analysis: previousAnalysis,
+        previous_analysis: previousAnalysis ?? analysis,
       });
       syncOutputsFromAnalysis(recomputed, true);
       showToast("Item dismissed", () => {
@@ -1030,10 +1032,13 @@ export default function App() {
     if (!analysis) return;
     const updatedItems = analysis.review_items.map((item) => {
       if (item.id !== itemId) return item;
+      const nextStatus = patch.status ?? item.status;
       const editedItem: ReviewItem = {
         ...item,
         ...patch,
-        display_status: patch.status ?? item.status,
+        display_status: nextStatus,
+        quote_verified: nextStatus === "assumption" ? false : true,
+        quote_flag: nextStatus === "assumption" ? item.quote_flag || "quote not verified" : null,
         original_status: item.original_status ?? item.status,
         original_summary: item.original_summary ?? item.summary,
         original_quote: item.original_quote !== undefined ? item.original_quote : item.quote,
@@ -1055,7 +1060,7 @@ export default function App() {
         items: updatedItems,
         analysis,
         dismissed_conflict_ids: Array.from(dismissedConflictIds),
-        previous_analysis: previousAnalysis,
+        previous_analysis: previousAnalysis ?? analysis,
       });
       syncOutputsFromAnalysis(recomputed, true);
     } catch {
@@ -1142,7 +1147,7 @@ export default function App() {
         items: updatedItems,
         analysis,
         dismissed_conflict_ids: Array.from(dismissedConflictIds),
-        previous_analysis: previousAnalysis,
+        previous_analysis: previousAnalysis ?? analysis,
       });
       syncOutputsFromAnalysis(recomputed, true);
     } catch {
@@ -1445,6 +1450,7 @@ export default function App() {
       if (reviewFilter === "all") return true;
       if (reviewFilter === "red_flags") return false;
       if (reviewFilter === "needs_check") return eff === "needs_check";
+      if (reviewFilter === "assumption") return eff === "assumption";
       if (reviewFilter === "unclear") return eff === "unclear";
       if (reviewFilter === "confirmed") return eff === "confirmed";
       if (reviewFilter === "superseded") return eff === "superseded";
@@ -1455,6 +1461,7 @@ export default function App() {
   }, [analysis, reviewFilter]);
 
   const needsCheckItems = filteredReviewItems.filter((i) => getEffectiveSemanticStatus(i) === "needs_check");
+  const assumptionItems = filteredReviewItems.filter((i) => getEffectiveSemanticStatus(i) === "assumption");
   const unclearItems = filteredReviewItems.filter((i) => getEffectiveSemanticStatus(i) === "unclear");
   const supersededItems = filteredReviewItems.filter((i) => getEffectiveSemanticStatus(i) === "superseded");
   const resolvedByReplyItems = filteredReviewItems.filter((i) => getEffectiveSemanticStatus(i) === "resolved_by_reply");
@@ -2016,6 +2023,7 @@ export default function App() {
                     }}
                   >
                     <StatusBadge status="confirmed" />
+                    <StatusBadge status="assumption" />
                     <StatusBadge status="needs_check" />
                     <StatusBadge status="unclear" />
                     <StatusBadge status="red_flag" />
@@ -2796,19 +2804,19 @@ export default function App() {
                     className="evidence-details"
                     open={typeof window !== "undefined" ? window.innerWidth >= 960 : true}
                   >
-                    <summary>
-                      Evidence &amp; verification: {analysis.review_items.filter((i) => i.status !== "missing").length} verified quotes ·{" "}
-                      {analysis.verification.llm_dropped_unverified} unverified discarded
-                    </summary>
-                    <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "8px", marginTop: "6px" }}>
-                      <span>
-                        Verified quotes:{" "}
-                        <strong>{analysis.review_items.filter((i) => i.status !== "missing").length}</strong> ·{" "}
-                        {analysis.verification.llm_dropped_unverified} unverified discarded ·{" "}
-                        <strong>
-                          {aiSucceeded ? `AI-assisted (${resolvedAiProviderLabel}) + rules` : "Basic mode (non-AI rules)"}
-                        </strong>
-                      </span>
+                      <summary>
+                        Evidence &amp; verification: {analysis.review_items.filter((i) => i.status !== "missing" && i.status !== "assumption" && i.quote_verified !== false).length} verified quotes ·{" "}
+                        {analysis.verification.llm_dropped_unverified} quote not verified (downgraded)
+                      </summary>
+                      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "8px", marginTop: "6px" }}>
+                        <span>
+                          Verified quotes:{" "}
+                          <strong>{analysis.review_items.filter((i) => i.status !== "missing" && i.status !== "assumption" && i.quote_verified !== false).length}</strong> ·{" "}
+                          {analysis.verification.llm_dropped_unverified} downgraded (quote not verified) ·{" "}
+                          <strong>
+                            {aiSucceeded ? `AI-assisted (${resolvedAiProviderLabel}) + rules` : "Basic mode (non-AI rules)"}
+                          </strong>
+                        </span>
                       {analysis.evidence && (
                         <span>
                           Rules {analysis.evidence.rules_only}, AI {analysis.evidence.model_only}, Both{" "}
@@ -2832,6 +2840,7 @@ export default function App() {
                             ["all", "All"],
                             ["red_flags", `Red flags (${analysis.red_flags.length})`],
                             ["needs_check", `Needs check (${needsCheckCount})`],
+                            ["assumption", `Assumptions (${analysis.review_items.filter((i) => getEffectiveSemanticStatus(i) === "assumption").length})`],
                             ["unclear", `Unclear (${analysis.review_items.filter((i) => getEffectiveSemanticStatus(i) === "unclear").length})`],
                             ["confirmed", `Confirmed (${analysis.review_items.filter((i) => getEffectiveSemanticStatus(i) === "confirmed").length})`],
                             ["missing", `Missing (${analysis.review_items.filter((i) => getEffectiveSemanticStatus(i) === "missing").length})`],
@@ -2964,6 +2973,31 @@ export default function App() {
                           </div>
                         ))}
                         {needsCheckItems.map((item) => (
+                          <ReviewCard
+                            key={item.id}
+                            item={item}
+                            isActive={activeItemId === item.id}
+                            isHovered={hoveredItemId === item.id}
+                            isEditing={editingReviewId === item.id}
+                            onHover={setHoveredItemId}
+                            onToggleEdit={() => setEditingReviewId(editingReviewId === item.id ? null : item.id)}
+                            onJumpToHighlight={() => handleJumpToHighlight(item.id)}
+                            onSaveEdit={(p) => void handleUpdateReviewItem(item.id, p)}
+                            onCancelEdit={() => setEditingReviewId(null)}
+                          />
+                        ))}
+                      </div>
+                    </details>
+                  )}
+
+                  {/* 1b. Unverified Assumptions (quote not found) */}
+                  {reviewFilter !== "red_flags" && assumptionItems.length > 0 && (
+                    <details className="review-group" open>
+                      <summary>
+                        <span>Assumptions — unverified ({assumptionItems.length})</span>
+                      </summary>
+                      <div className="review-list">
+                        {assumptionItems.map((item) => (
                           <ReviewCard
                             key={item.id}
                             item={item}
@@ -3866,7 +3900,11 @@ function ReviewCard({
         <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
           <StatusBadge status={eff} />
           <Badge>{item.field_label}</Badge>
-          {item.quote_span && <span className="origin-tag-pill">{formatOriginLabel(item.quote_span.source)}</span>}
+          {item.quote_flag && <Badge tone="changed">{item.quote_flag}</Badge>}
+          {item.quote_span && item.quote_verified !== false && (
+            <span className="origin-tag-pill">{formatOriginLabel(item.quote_span.source)}</span>
+          )}
+          {item.normalized_display && <Badge tone="brand">Normalized: {item.normalized_display}</Badge>}
           {item.deliverable_group && <Badge>{item.deliverable_group}</Badge>}
           {item.speaker && <Badge>Speaker: {item.speaker}</Badge>}
           {item.detected_by === "user" && <Badge tone="changed">edited</Badge>}
@@ -3889,7 +3927,7 @@ function ReviewCard({
         {item.summary}
       </p>
 
-      {item.quote && (
+      {item.quote && item.quote_verified !== false && item.status !== "assumption" && (
         <div className="review-quote-block">
           <button
             type="button"
@@ -3900,6 +3938,11 @@ function ReviewCard({
             “{item.quote}”
           </button>
         </div>
+      )}
+      {item.quote && item.quote_verified === false && item.status !== "assumption" && (
+        <p style={{ margin: "6px 0 0", fontSize: "var(--fs-12)", color: "var(--unclear-text)" }}>
+          Possible matching wording located for review: “{item.quote}” (unverified — confirm manually).
+        </p>
       )}
 
       {item.conflict_reason && (
@@ -3987,6 +4030,7 @@ function ReviewItemEditor({
             onChange={(e) => setStatus(e.target.value as ItemStatus)}
           >
             <option value="confirmed">Confirmed</option>
+            <option value="assumption">Assumption</option>
             <option value="unclear">Unclear</option>
             <option value="missing">Missing</option>
           </select>
@@ -4079,7 +4123,14 @@ function BriefDocumentFieldRow({
           </div>
         </div>
       ) : field.value && field.value.trim() ? (
-        <p className="brief-confirmed-val">{field.value}</p>
+        <div>
+          <p className="brief-confirmed-val">{field.value}</p>
+          {field.normalized_display && (
+            <p style={{ margin: "2px 0 0", fontSize: "var(--fs-12)", color: "var(--text-muted)" }}>
+              Normalized: <strong>{field.normalized_display}</strong>
+            </p>
+          )}
+        </div>
       ) : (
         <p className="brief-muted-tbc">
           <span>To be confirmed</span>

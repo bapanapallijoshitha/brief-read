@@ -16,24 +16,26 @@ REQUEST_ID_CTX: ContextVar[str] = ContextVar("briefready_request_id", default="-
 
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_TIMEOUT_SECONDS = 12.0
+GROQ_TIMEOUT_SECONDS = 10.0
 
 DEFAULT_GEMINI_MODEL = "gemini-3.6-flash"
 DEFAULT_FALLBACK_MODEL = "gemini-3.8-flash"
 PROMPT_VERSION = "v3"
 
 # Timeout & budget policy:
-# - Groq (primary) uses 12s HTTP connect+read timeout so failure leaves ample budget for Gemini
+# - Groq (primary) uses 10s HTTP connect+read timeout so failure leaves budget for Gemini
 # - Gemini generate_content requires >= 10s (10,000 ms) minimum server deadline (X-Server-Timeout >= 10)
-# - 15s per Gemini request + 45s total budget across providers fits comfortably under frontend 65s limit
+# - 28s total budget across providers keeps Basic mode fallback fast while allowing 1 retry on bad_json
 MIN_GENERATE_CONTENT_TIMEOUT_SECONDS = 10.0
-REQUEST_TIMEOUT_SECONDS = 15.0
-GENERATE_CONTENT_TIMEOUT_SECONDS = 15.0
-TOTAL_LLM_BUDGET_SECONDS = 45.0
+REQUEST_TIMEOUT_SECONDS = 12.0
+GENERATE_CONTENT_TIMEOUT_SECONDS = 12.0
+TOTAL_LLM_BUDGET_SECONDS = 28.0
+_BAD_JSON_RETRY_MIN_REMAINING_SECONDS = 3.0
 
 _RETRY_BACKOFF_SECONDS = 1.0
 _MAX_RETRY_BACKOFF_SECONDS = 4.0
 _TRANSIENT_MAX_ATTEMPTS = 2
+_BAD_JSON_MAX_ATTEMPTS = 2
 _QUOTA_EXHAUSTED_COOLDOWN_SECONDS = 900.0
 _RATE_LIMIT_COOLDOWN_SECONDS = 45.0
 _SERVICE_UNAVAILABLE_COOLDOWN_SECONDS = 30.0
@@ -317,10 +319,10 @@ def _classify_error(exc: Exception) -> Tuple[FallbackCode, bool, float, bool, st
     if isinstance(exc, (ValidationError, json.JSONDecodeError)):
         return (
             "bad_json",
-            False,
+            True,
             0.0,
             False,
-            "bad_json: Model returned invalid JSON/schema; using rule engine.",
+            "bad_json: Model returned invalid JSON/schema; using fallback.",
         )
 
     name = type(exc).__name__.lower()
@@ -630,6 +632,8 @@ def _invoke_single_model(
         {"thinking_level": "low"} if "gemini-3" in model_name.lower() else {"temperature": 0.0}
     )
 
+    bad_json_retries = 0
+    attempt_prompt = prompt
     for attempt in range(_TRANSIENT_MAX_ATTEMPTS):
         remaining = deadline_monotonic - time.monotonic()
         if remaining <= 1.0:
@@ -649,7 +653,7 @@ def _invoke_single_model(
         try:
             kwargs: Dict[str, Any] = {
                 "model": model_name,
-                "input": prompt,
+                "input": attempt_prompt,
                 "system_instruction": _SYSTEM_INSTRUCTION,
                 "response_format": {
                     "type": "text",
@@ -678,10 +682,7 @@ def _invoke_single_model(
 
             raw_text = _extract_response_text(interaction)
             if not raw_text or not str(raw_text).strip():
-                last_code = "bad_json"
-                last_reason = "bad_json: Empty model response; using rule engine."
-                logger.warning("Gemini failed request_id=%s model=%s code=bad_json reason=empty_response", rid, model_name)
-                return None, last_code, False, last_reason
+                raise json.JSONDecodeError("Empty model response", "", 0)
 
             cleaned = _strip_json_fences(str(raw_text))
             envelope = LLMExtractionEnvelope.model_validate_json(cleaned)
@@ -718,6 +719,14 @@ def _invoke_single_model(
             )
             if not should_retry or attempt >= _TRANSIENT_MAX_ATTEMPTS - 1:
                 break
+            if code == "bad_json":
+                bad_json_retries += 1
+                if bad_json_retries >= _BAD_JSON_MAX_ATTEMPTS:
+                    break
+                if (deadline_monotonic - time.monotonic()) < _BAD_JSON_RETRY_MIN_REMAINING_SECONDS:
+                    break
+                attempt_prompt = f"{prompt}\n\nIMPORTANT: Return strictly valid JSON matching {{\"items\": [...]}} only."
+                continue
             backoff = _compute_backoff_seconds(attempt)
             if (deadline_monotonic - time.monotonic()) < (backoff + 2.0):
                 break
@@ -838,6 +847,8 @@ def _invoke_groq_model(
     use_strict_schema = not _omit_groq_strict_schema.get(model_name, False)
     use_reasoning = "gpt-oss" in model_name.lower() and not _omit_groq_reasoning_effort.get(model_name, False)
 
+    bad_json_retries = 0
+    attempt_prompt = prompt
     for attempt in range(_TRANSIENT_MAX_ATTEMPTS):
         remaining = deadline_monotonic - time.monotonic()
         if remaining <= 1.0:
@@ -861,7 +872,7 @@ def _invoke_groq_model(
                 "model": model_name,
                 "messages": [
                     {"role": "system", "content": _SYSTEM_INSTRUCTION},
-                    {"role": "user", "content": prompt},
+                    {"role": "user", "content": attempt_prompt},
                 ],
                 "temperature": 0.0,
                 "max_completion_tokens": 1800,
@@ -910,10 +921,7 @@ def _invoke_groq_model(
 
             raw_text = _extract_groq_content(resp.json())
             if not raw_text or not str(raw_text).strip():
-                last_code = "bad_json"
-                last_reason = "bad_json: Empty Groq response; using fallback."
-                logger.warning("Groq failed request_id=%s model=%s code=bad_json reason=empty_response", rid, model_name)
-                return None, last_code, last_reason
+                raise json.JSONDecodeError("Empty Groq response", "", 0)
 
             cleaned = _strip_json_fences(str(raw_text))
             envelope = LLMExtractionEnvelope.model_validate_json(cleaned)
@@ -958,6 +966,14 @@ def _invoke_groq_model(
             )
             if not should_retry or attempt >= _TRANSIENT_MAX_ATTEMPTS - 1:
                 break
+            if code == "bad_json":
+                bad_json_retries += 1
+                if bad_json_retries >= _BAD_JSON_MAX_ATTEMPTS:
+                    break
+                if (deadline_monotonic - time.monotonic()) < _BAD_JSON_RETRY_MIN_REMAINING_SECONDS:
+                    break
+                attempt_prompt = f"{prompt}\n\nIMPORTANT: Return strictly valid JSON matching {{\"items\": [...]}} only."
+                continue
             backoff = _compute_backoff_seconds(attempt)
             if (deadline_monotonic - time.monotonic()) < (backoff + 2.0):
                 break

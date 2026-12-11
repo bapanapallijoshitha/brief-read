@@ -122,7 +122,7 @@ def _classify_extracted_item(
     prefix_window = full_msg[max(0, item.quote_span.start - 40) : item.quote_span.start] if full_msg and item.quote_span else ""
     is_removed = bool(item.negation_detected or _REMOVAL_PREFIX_RE.search(prefix_window))
 
-    if item.status == "unclear" or is_removed or item.needs_user_check:
+    if item.status in ("unclear", "assumption") or is_removed or item.needs_user_check:
         classification: ScopeClassification = "unclear"
         rel_val = _find_related_feature_fragment(quote, existing) if existing else None
         if is_removed:
