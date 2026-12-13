@@ -64,7 +64,7 @@ def main():
         except Exception:
             time.sleep(0.25)
 
-    with tempfile.TemporaryDirectory() as profile_dir:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile_dir:
         chrome = subprocess.Popen(
             [
                 chrome_bin,
