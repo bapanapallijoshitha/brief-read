@@ -3170,3 +3170,58 @@ def test_stage1_approval_decisions_schema_and_risk_severity_counts():
     assert rr.high_count == sum(1 for r in rr.items if r.severity == "high")
     assert rr.medium_count == sum(1 for r in rr.items if r.severity == "medium")
     assert rr.low_count == sum(1 for r in rr.items if r.severity == "low")
+
+
+def test_stage1_bad_json_retries_once_then_falls_back_to_gemini_within_20s_and_ignores_verified(monkeypatch):
+    import app.llm_adapter as la
+
+    la._response_cache.clear()
+    la._model_cooldowns.clear()
+    assert la.TOTAL_LLM_BUDGET_SECONDS == 20.0
+    monkeypatch.setenv("LLM_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_fakeStage1TestKey0000")
+    monkeypatch.setenv("GROQ_MODEL", "openai/gpt-oss-20b")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaFakeStage1GeminiKey000")
+
+    class FakeHttpResp:
+        def __init__(self, status_code, body):
+            self.status_code = status_code
+            self._body = body
+            self.headers = {}
+            self.text = str(body)
+
+        def json(self):
+            return self._body
+
+    groq_calls = []
+
+    def fake_post_bad_json(url, headers=None, json=None, timeout=None):
+        groq_calls.append(json)
+        return FakeHttpResp(200, {"choices": [{"message": {"content": "{not-valid-json"}}]})
+
+    monkeypatch.setattr("httpx.post", fake_post_bad_json)
+
+    gemini_calls = []
+
+    def fake_gemini(req_text, rep_text=None, replies_list=None, deadline_monotonic=None):
+        gemini_calls.append((req_text, deadline_monotonic))
+        # Model supplies 'verified': True on a fabricated quote; backend must ignore it
+        envelope = la.LLMExtractionEnvelope.model_validate_json(
+            '{"items":[{"category":"budget","field":"budget","status":"confirmed","quote":"$9,999 guaranteed","reason_code":"explicit","verified":true}]}'
+        )
+        return envelope.items, True, "gemini-3.6-flash", None, None
+
+    monkeypatch.setattr("app.analyzer.extract_with_gemini", fake_gemini)
+
+    res = analyze_request(AnalyzeRequest(request_text="Need a 5-page website with contact form.", use_llm=True))
+    assert len(groq_calls) == 2  # initial + 1 bad_json retry
+    assert len(gemini_calls) == 1
+    assert res.verification.provider == "gemini"
+    assert res.verification.fallback_used is True
+
+    budget_item = next(it for it in res.review_items if it.field == "budget")
+    assert budget_item.status == "assumption"
+    assert budget_item.quote_verified is False
+    assert budget_item.quote_flag == "quote not verified"
+    assert budget_item.quote is None
+
