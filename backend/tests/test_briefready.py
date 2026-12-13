@@ -3225,3 +3225,22 @@ def test_stage1_bad_json_retries_once_then_falls_back_to_gemini_within_20s_and_i
     assert budget_item.quote_flag == "quote not verified"
     assert budget_item.quote is None
 
+
+def test_stage2_questions_strictly_high_priority_first_even_with_correction():
+    res = analyze_request(
+        AnalyzeRequest(
+            request_text="Website. Deadline 10 December. Actually ASAP.",
+            use_llm=False,
+        )
+    )
+    prio_ranks = {"high": 0, "medium": 1, "low": 2}
+    ranks = [prio_ranks[q.priority] for q in res.questions]
+    assert ranks == sorted(ranks), f"Questions must be High->Medium->Low, got {[q.priority for q in res.questions]}"
+    corr_q = next(q for q in res.questions if q.id.startswith("q-corr"))
+    assert corr_q.priority == "low"
+    # High-priority questions appear first in numbered/email templates too
+    first_high = next(q for q in res.questions if q.priority == "high")
+    tpl = res.question_templates["numbered_list"]
+    assert tpl.index(first_high.question) < tpl.index(corr_q.question)
+
+

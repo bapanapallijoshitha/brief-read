@@ -536,8 +536,8 @@ def build_questions(
 
     questions.sort(
         key=lambda q: (
-            _tier(q),
             _PRIORITY_ORDER.get(q.priority, 2),
+            _tier(q),
             field_rank.get(q.field, 99),
         )
     )

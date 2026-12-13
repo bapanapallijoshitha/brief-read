@@ -439,4 +439,39 @@ runTest("approved_scope_change_updates_brief_while_rejected_does_not", () => {
   assert.equal(features.value, "5-page marketing website", "Rejected blog addition must NOT alter working brief");
 });
 
+runTest("readiness_recalculates_after_approved_scope_change_and_keeps_questions_high_first", () => {
+  const baseReadiness = {
+    score: 65,
+    max_score: 100,
+    grade_label: "Clarification recommended",
+    formula_summary: "9 core fields",
+    penalties: [],
+    breakdown: [
+      { field: "project_type", label: "Project type", weight: 12, earned: 12, status: "confirmed" },
+      { field: "budget", label: "Budget", weight: 10, earned: 0, status: "missing" },
+      { field: "deadline", label: "Deadline", weight: 15, earned: 15, status: "confirmed" },
+    ],
+  };
+  const briefWithApprovedBudget = [
+    { field: "project_type", label: "Project type", value: "website", status: "confirmed", quotes: ["website"] },
+    { field: "budget", label: "Budget", value: "$1,500", status: "confirmed", quotes: ["$1,500"], approved_change: true },
+    { field: "deadline", label: "Deadline", value: "20 December", status: "confirmed", quotes: ["20 December"] },
+  ];
+  const updated = apiMod.computeEffectiveReadiness(baseReadiness, briefWithApprovedBudget);
+  assert.equal(updated.score, 37);
+  assert.equal(updated.breakdown.find((b) => b.field === "budget").earned, 10);
+  assert.equal(updated.grade_label, "Significant details unresolved");
+
+  const proj = makeSampleProject();
+  const snap = {
+    ...proj.analysis,
+    questions: [
+      { id: "q-h", rank: 1, priority: "high", field: "pages_or_scope", question: "How many pages?" },
+      { id: "q-l", rank: 2, priority: "low", field: "revisions", question: "How many revisions?" },
+    ],
+  };
+  const md = apiMod.formatBriefAsMarkdown(snap, [], [], "", { projectTitle: "OrderProj" });
+  assert.ok(md.indexOf("**[HIGH]** How many pages?") < md.indexOf("**[LOW]** How many revisions?"));
+});
+
 console.log(`\nALL FRONTEND UNIT TESTS PASSED: ${passed}/${passed}`);
