@@ -11,6 +11,7 @@ from .lexicon import (
     NEGATION_CUES_RE,
     RED_FLAG_LEXICON,
     SPAM_LEXICON,
+    UNCERTAINTY_CUES_RE,
     VAGUE_LEXICON,
     features_share_concept,
     parse_currency_amount,
@@ -160,6 +161,18 @@ def _clause_bounds(text: str, start: int, end: int, seps: Tuple[str, ...] = _CLA
     return c_start, c_end
 
 
+def _find_uncertainty_cue(text: str, match_start: int, match_end: int) -> Optional[str]:
+    c_start, c_end = _clause_bounds(text, match_start, match_end)
+    prefix = text[max(c_start, match_start - 60) : match_start]
+    m_pre = UNCERTAINTY_CUES_RE.search(prefix)
+    if m_pre:
+        return m_pre.group(0)
+    suffix = text[match_end : min(c_end, match_end + 35)]
+    if re.search(r"\b(?:is\s+)?(?:yet\s+to\s+be\s+decided|undecided|not\s+sure\s+yet)\b", suffix, re.IGNORECASE):
+        return suffix.strip()
+    return None
+
+
 def _find_negation_cue(text: str, match_start: int) -> Optional[str]:
     c_start, _ = _clause_bounds(text, match_start, match_start)
     window_start = max(c_start, match_start - 45)
@@ -174,7 +187,7 @@ def _find_hedging_cue(text: str, match_start: int, match_end: int) -> Optional[s
     m_pre = HEDGING_CUES_RE.search(prefix)
     if m_pre:
         return m_pre.group(0)
-    suffix = text[match_end : min(c_end, match_end + 30)]
+    suffix = text[match_end : min(c_end, match_end + 35)]
     m_suf = _TRAILING_HEDGE_RE.search(suffix)
     return m_suf.group(0) if m_suf else None
 
@@ -357,6 +370,14 @@ def _run_rule_engine_on_source_with_cues(
     for rule in CONFIRMED_PATTERNS:
         for match in re.finditer(rule.pattern, scan_text, re.IGNORECASE):
             start, end = match.span()
+            if rule.rule_id == "DATE_DURATION":
+                m_to = re.search(
+                    r"\bfrom\s+\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?)\s+to\s+(\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?))\b",
+                    scan_text[start:end],
+                    re.IGNORECASE,
+                )
+                if m_to:
+                    start = start + m_to.start(1)
             if _inside_any_span(start, end, context_spans) and rule.field in (
                 "project_type",
                 "features",
@@ -366,8 +387,9 @@ def _run_rule_engine_on_source_with_cues(
             ):
                 continue
 
-            neg_cue = _find_negation_cue(scan_text, start)
-            hedge_cue = None if neg_cue else _find_hedging_cue(scan_text, start, end)
+            uncertain_cue = _find_uncertainty_cue(scan_text, start, end)
+            neg_cue = None if uncertain_cue else _find_negation_cue(scan_text, start)
+            hedge_cue = uncertain_cue or (None if neg_cue else _find_hedging_cue(scan_text, start, end))
             if neg_cue:
                 start, end = _expand_negated_quote(scan_text, start, end)
 
@@ -377,6 +399,41 @@ def _run_rule_engine_on_source_with_cues(
             if any(
                 f == rule.field and not (end <= s or e <= start)
                 for (f, s, e) in seen_spans
+            ):
+                continue
+
+            # Do not misclassify conversational scheduling ("speaking next week", "call you Monday") as a delivery deadline
+            if rule.rule_id == "DATE_STANDALONE" and re.search(r"\bnext\s+week\b", scan_text[start:end], re.IGNORECASE):
+                c_s, _ = _clause_bounds(scan_text, start, end)
+                if re.search(
+                    r"\b(?:speak(?:ing)?|talk(?:ing)?|chat(?:ting)?|call(?:ing)?|meet(?:ing)?|touch\s+base|catch\s+up|follow\s+up|check\s+in)\b",
+                    scan_text[max(c_s, start - 28) : start],
+                    re.IGNORECASE,
+                ):
+                    continue
+            # Do not misclassify client-provided logo/assets as "logo design" project type
+            if rule.rule_id == "PT_LOGO_DESIGN" and "logo" in scan_text[start:end].lower() and "design" not in scan_text[start:end].lower():
+                c_s, c_e = _clause_bounds(scan_text, start, end)
+                if re.search(r"\b(?:provide|provides|provided|supply|send|share|have|our|own|existing|client[- ]provided)\b", scan_text[c_s:end], re.IGNORECASE):
+                    continue
+            # Do not emit a duplicate feature item (e.g. 'blog') inside a named page deliverable ('Blog page')
+            if rule.rule_id == "FEAT_BLOG" and any(
+                it.field == "pages_or_scope"
+                and it.rule_id in ("SCOPE_NAMED_PAGES", "SCOPE_NAMED_PAGE_SINGLE")
+                and it.quote_span is not None
+                and it.quote_span.start <= start
+                and end <= it.quote_span.end
+                for it in items
+            ):
+                continue
+            # Do not emit duplicate feature 'e-commerce' when already extracted as PT_ECOMMERCE project_type
+            if rule.rule_id == "FEAT_ECOMMERCE" and any(
+                it.field == "project_type"
+                and it.rule_id == "PT_ECOMMERCE"
+                and it.quote_span is not None
+                and it.quote_span.start <= start
+                and end <= it.quote_span.end
+                for it in items
             ):
                 continue
 

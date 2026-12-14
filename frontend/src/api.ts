@@ -248,6 +248,40 @@ export function buildApprovalRequestMessage(item: ScopeCheckItem): string {
   return `This reply adds "${item.quote}" (${item.field_label}), which may affect timeline/budget (estimate). Please confirm before I proceed.`;
 }
 
+function isNumericPageCount(text: string): boolean {
+  return /\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|single)[-\s]+(?:pages?|screens?|views?)\b/i.test(
+    text.trim()
+  );
+}
+
+function removePageFromScopeValue(existingVal: string, removedPhrase: string): string {
+  const cleanedTarget = removedPhrase.replace(/\bpages?\b/gi, "").trim().toLowerCase();
+  if (!cleanedTarget) return existingVal;
+  const semiParts = existingVal.split(";").map((s) => s.trim()).filter(Boolean);
+  const keptGroups: string[] = [];
+  for (const grp of semiParts) {
+    if (grp.toLowerCase().includes(",") || /\band\b/i.test(grp)) {
+      const hasTrailingPagesWord = /\bpages?\s*$/i.test(grp);
+      const body = grp.replace(/\bpages?\s*$/i, "").trim();
+      const tokens = body
+        .split(/\s*,\s*|\s+\band\b\s+/i)
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .filter((t) => t.toLowerCase() !== cleanedTarget && !t.toLowerCase().includes(cleanedTarget));
+      if (tokens.length > 0) {
+        const joined =
+          tokens.length === 1
+            ? tokens[0]
+            : `${tokens.slice(0, -1).join(", ")} and ${tokens[tokens.length - 1]}`;
+        keptGroups.push(hasTrailingPagesWord && !/\bpages?\b/i.test(joined) ? `${joined} pages` : joined);
+      }
+    } else if (grp.toLowerCase() !== cleanedTarget && !grp.toLowerCase().includes(cleanedTarget)) {
+      keptGroups.push(grp);
+    }
+  }
+  return keptGroups.join("; ");
+}
+
 export function applyApprovedScopeChanges(
   baseBrief: BriefField[],
   scopeHistory: ScopeChangeHistoryEntry[]
@@ -270,6 +304,26 @@ export function applyApprovedScopeChanges(
         if (idx === -1) continue;
         const target = result[idx];
         const remPhrase = (sc.previous_requirement || sc.quote || "").trim().toLowerCase();
+        if (sc.field === "pages_or_scope" && !isNumericPageCount(remPhrase)) {
+          const nextPagesVal = removePageFromScopeValue(target.value, remPhrase);
+          if (nextPagesVal.trim()) {
+            result[idx] = {
+              ...target,
+              value: nextPagesVal,
+              status: "confirmed",
+              approved_change: true,
+            };
+          } else {
+            result[idx] = {
+              ...target,
+              value: "",
+              status: "to_be_confirmed",
+              unclear_hint: "Removed by approved scope change",
+              approved_change: true,
+            };
+          }
+          continue;
+        }
         if (multiValue && target.value.trim()) {
           const parts = target.value
             .split(";")
@@ -319,7 +373,9 @@ export function applyApprovedScopeChanges(
         });
       } else {
         const cur = result[idx];
-        if (cat === "new_requirement" && multiValue && cur.value.trim()) {
+        const isPageAdd =
+          sc.field === "pages_or_scope" && cat === "new_requirement" && !isNumericPageCount(newVal);
+        if ((isPageAdd || (cat === "new_requirement" && multiValue)) && cur.value.trim()) {
           const existsAlready = cur.value.toLowerCase().includes(newVal.toLowerCase());
           result[idx] = {
             ...cur,
@@ -340,6 +396,160 @@ export function applyApprovedScopeChanges(
           };
         }
       }
+    }
+  }
+  return result;
+}
+
+export function applyScopeChangesToTraceability(
+  baseEntries: TraceabilityEntry[],
+  scopeHistory: ScopeChangeHistoryEntry[]
+): TraceabilityEntry[] {
+  if (!scopeHistory.length) return baseEntries;
+  const result: TraceabilityEntry[] = baseEntries.map((e) => ({ ...e }));
+  const chronological = [...scopeHistory].reverse();
+
+  for (const entry of chronological) {
+    for (const sc of entry.response.items || []) {
+      if (!isActionableScopeChange(sc)) continue;
+      const decision = entry.itemDecisions?.[sc.id]?.decision ?? "pending";
+      const cat = sc.change_category || "new_requirement";
+      const quoteText = (sc.quote || sc.updated_requirement || sc.previous_requirement || "").trim();
+      const targetCode = sc.requirement_id || "";
+
+      if (cat === "removed_requirement") {
+        const remName = (sc.previous_requirement || sc.quote || "").trim();
+        const reasonNote = sc.change_reason ? ` Reason: ${sc.change_reason}.` : "";
+        const finalDec =
+          decision === "approved"
+            ? `Removed (${remName}) by approved scope change.${reasonNote}`
+            : decision === "rejected"
+              ? `Removal of "${remName}" rejected — kept in baseline scope.`
+              : `Removal pending approval (${remName}) — baseline kept until approved.${reasonNote}`;
+        result.push({
+          id: `tr-${entry.id}-${sc.id}`,
+          req_code: targetCode || `REQ-REM-${result.length + 1}`,
+          item_id: sc.id,
+          field: sc.field,
+          field_label: sc.field_label,
+          related_deliverable: sc.related_brief_field || sc.field_label,
+          priority_level: "high",
+          acceptance_criteria:
+            decision === "approved" ? "Excluded by approved change order" : "Pending removal sign-off",
+          original_sentence:
+            sc.related_existing_value
+              ? `Baseline: "${sc.related_existing_value}" | Reply removal: "${quoteText}"`
+              : `Reply removal request: "${quoteText}"`,
+          extracted_requirement: `Remove ${sc.field_label}: ${remName}`,
+          classification: decision === "rejected" ? "confirmed" : "unclear",
+          supporting_evidence: sc.quote_verified === false ? sc.previous_requirement || null : sc.quote,
+          source: sc.quote_span?.source || "reply",
+          span_start: sc.quote_span?.start ?? null,
+          span_end: sc.quote_span?.end ?? null,
+          verification_status:
+            decision === "approved"
+              ? "user_verified"
+              : sc.quote_verified === false
+                ? "assumption_unverified"
+                : "verified_quote",
+          user_review_status:
+            decision === "approved"
+              ? "confirmed_by_user"
+              : decision === "rejected"
+                ? "edited_by_user"
+                : "pending_review",
+          final_decision: finalDec,
+          rationale:
+            sc.change_reason ||
+            sc.exact_change ||
+            `Client requested removal of ${remName} in reply.`,
+        });
+        continue;
+      }
+
+      if (cat === "modified_requirement") {
+        const existingIdx = targetCode
+          ? result.findIndex((e) => (e.req_code || e.item_id) === targetCode && !e.id.startsWith("tr-sc-"))
+          : -1;
+        const finalDec =
+          decision === "approved"
+            ? `${sc.updated_requirement || quoteText} (approved change from "${sc.previous_requirement || ""}")`
+            : decision === "rejected"
+              ? `${sc.previous_requirement || "Baseline"} (change to "${sc.updated_requirement || quoteText}" rejected)`
+              : `${sc.previous_requirement || "Baseline"} (pending approval -> "${sc.updated_requirement || quoteText}")`;
+
+        if (existingIdx !== -1 && decision === "approved") {
+          result[existingIdx] = {
+            ...result[existingIdx],
+            final_decision: finalDec,
+            user_review_status: "confirmed_by_user",
+            verification_status: "user_verified",
+            rationale: sc.exact_change || result[existingIdx].rationale,
+          };
+        } else {
+          result.push({
+            id: `tr-${entry.id}-${sc.id}`,
+            req_code: targetCode || `REQ-MOD-${result.length + 1}`,
+            item_id: sc.id,
+            field: sc.field,
+            field_label: sc.field_label,
+            related_deliverable: sc.related_brief_field || sc.field_label,
+            priority_level: "high",
+            acceptance_criteria:
+              decision === "approved"
+                ? `Delivered & verified against updated requirement: "${sc.updated_requirement || quoteText}"`
+                : "Pending client approval before updating baseline",
+            original_sentence: `Previous: "${sc.previous_requirement || ""}" | Reply: "${quoteText}"`,
+            extracted_requirement: `Modify ${sc.field_label}: ${sc.previous_requirement || ""} -> ${sc.updated_requirement || quoteText}`,
+            classification: decision === "approved" ? "confirmed" : "unclear",
+            supporting_evidence: sc.quote,
+            source: sc.quote_span?.source || "reply",
+            span_start: sc.quote_span?.start ?? null,
+            span_end: sc.quote_span?.end ?? null,
+            verification_status: decision === "approved" ? "user_verified" : "verified_quote",
+            user_review_status: decision === "approved" ? "confirmed_by_user" : "pending_review",
+            final_decision: finalDec,
+            rationale: sc.exact_change || "Modified requirement in follow-up reply.",
+          });
+        }
+        continue;
+      }
+
+      result.push({
+        id: `tr-${entry.id}-${sc.id}`,
+        req_code: targetCode || `REQ-NEW-${result.length + 1}`,
+        item_id: sc.id,
+        field: sc.field,
+        field_label: sc.field_label,
+        related_deliverable: sc.field === "pages_or_scope" ? `Page deliverable: ${quoteText}` : sc.field_label,
+        priority_level: "high",
+        acceptance_criteria:
+          decision === "approved"
+            ? `Delivered & verified against client requirement: "${quoteText}"`
+            : "Pending client approval (not yet in brief)",
+        original_sentence: `Reply (${entry.baselineVersion}): "${quoteText}"`,
+        extracted_requirement:
+          cat === "new_requirement" ? `Added ${sc.field_label}: ${quoteText}` : `Unclear change: ${quoteText}`,
+        classification: decision === "approved" ? "confirmed" : "unclear",
+        supporting_evidence: sc.quote,
+        source: sc.quote_span?.source || "reply",
+        span_start: sc.quote_span?.start ?? null,
+        span_end: sc.quote_span?.end ?? null,
+        verification_status: decision === "approved" ? "user_verified" : "verified_quote",
+        user_review_status:
+          decision === "approved"
+            ? "confirmed_by_user"
+            : decision === "rejected"
+              ? "edited_by_user"
+              : "pending_review",
+        final_decision:
+          decision === "approved"
+            ? sc.updated_requirement || quoteText
+            : decision === "rejected"
+              ? `Rejected addition ("${quoteText}") — kept out of brief`
+              : `Pending approval ("${quoteText}") — not yet in brief`,
+        rationale: sc.exact_change || sc.suggested_response,
+      });
     }
   }
   return result;

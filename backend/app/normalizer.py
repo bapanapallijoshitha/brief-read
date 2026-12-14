@@ -100,7 +100,7 @@ def detect_language_notice(text: str) -> LanguageNotice:
 
 
 _RANGE_SEP_RE = re.compile(r"\s*(?:-|–|—|\bto\b)\s*", re.IGNORECASE)
-_DURATION_NORM_RE = re.compile(r"\b(\d+)\s+(?:business\s+)?(days?|weeks?|months?)\b", re.IGNORECASE)
+_DURATION_NORM_RE = re.compile(r"\b(\d+)[-\s]+(?:business\s+)?(days?|weeks?|months?)\b", re.IGNORECASE)
 _ISO_DATE_RE = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
 _SLASH_FULL_DATE_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
 _DMY_MONTH_RE = re.compile(

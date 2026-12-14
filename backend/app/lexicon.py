@@ -308,11 +308,21 @@ CONTEXT_PATTERNS: List[ContextRule] = [
     ),
 ]
 
+_PAGE_NAME_ALT = (
+    r"(?:home|landing|about|services?|pricing|contact|faq|blog|portfolio|"
+    r"projects?|products?|gallery|testimonials?|team|checkout|cart|login|signup|register)"
+)
+_ASSET_WORDS = (
+    r"(?:text|copy|content|photos?|photographs?|images?|logos?|assets?|media|"
+    r"product docs?|brand assets?)"
+)
+
+
 CONFIRMED_PATTERNS: List[PatternRule] = [
     # Project types (multiple deliverables matched independently & tagged)
     PatternRule(
         rule_id="PT_ECOMMERCE",
-        pattern=r"\b(?:e-?commerce (?:website|site|store)|(?:shopify|woocommerce|online)\s+store|web ?shop)\b",
+        pattern=r"\b(?:e-?commerce\s+(?:[\w-]+\s+)?(?:website|site|store)|(?:shopify|woocommerce|online)\s+store|web ?shop)\b",
         field="project_type",
         category="deliverable",
         summary="Project type: e-commerce store",
@@ -352,7 +362,7 @@ CONFIRMED_PATTERNS: List[PatternRule] = [
     ),
     PatternRule(
         rule_id="PT_LOGO_DESIGN",
-        pattern=r"\b(?:logo(?: design)?|brand identity|brand guidelines)\b",
+        pattern=r"\b(?:logo\s+design|brand\s+identity|brand\s+guidelines)\b|(?<!client-provided\s)(?<!provided\s)(?<!existing\s)(?<!our\s)(?<!own\s)\blogo\b",
         field="project_type",
         category="deliverable",
         summary="Project type: logo / brand design",
@@ -391,10 +401,17 @@ CONFIRMED_PATTERNS: List[PatternRule] = [
     ),
     PatternRule(
         rule_id="SCOPE_NAMED_PAGES",
-        pattern=r"\b(?:home|landing|about|services?|pricing|contact|faq|blog|portfolio|checkout|cart)\s*(?:,\s*(?:home|about|services?|pricing|contact|faq|blog|portfolio|checkout|cart|and\s+\w+)){1,10}\b",
+        pattern=rf"\b{_PAGE_NAME_ALT}(?:\s*,\s*{_PAGE_NAME_ALT})*(?:\s*,\s*and\s+{_PAGE_NAME_ALT}|\s+and\s+{_PAGE_NAME_ALT}|\s*,\s*{_PAGE_NAME_ALT})\b(?:\s+pages?\b)?",
         field="pages_or_scope",
         category="deliverable",
         summary="Named pages listed",
+    ),
+    PatternRule(
+        rule_id="SCOPE_NAMED_PAGE_SINGLE",
+        pattern=rf"\b{_PAGE_NAME_ALT}\s+pages?\b",
+        field="pages_or_scope",
+        category="deliverable",
+        summary="Named page deliverable stated",
     ),
     # Features
     PatternRule(
@@ -406,17 +423,31 @@ CONFIRMED_PATTERNS: List[PatternRule] = [
     ),
     PatternRule(
         rule_id="FEAT_BOOKING",
-        pattern=r"\b(?:booking(?: system)?|appointment(?:s| scheduling)?|calendar booking|reservations?)\b",
+        pattern=r"\b(?:booking(?: system)?|appointment(?:\s+request)?(?:\s+form|\s+scheduling|s)?|calendar booking|reservations?)\b",
         field="features",
         category="feature",
         summary="Feature: booking / scheduling",
     ),
     PatternRule(
+        rule_id="FEAT_CART",
+        pattern=r"\b(?:shopping cart|cart)\b",
+        field="features",
+        category="feature",
+        summary="Feature: shopping cart",
+    ),
+    PatternRule(
         rule_id="FEAT_PAYMENTS",
-        pattern=r"\b(?:payments?|checkout|shopping cart|cart|subscriptions?|billing|(?:pay(?:ments?|ing)?\s+(?:with|via|through|using)\s+(?:stripe|razorpay|paypal))|(?:(?:stripe|razorpay|paypal)\s+(?:payments?|checkout|billing|subscriptions?|integration)))\b",
+        pattern=r"\b(?:(?:online\s+)?payments?(?:\s+(?:options?|gateway|processing|integration))?|checkout|subscriptions?|billing|(?:pay(?:ments?|ing)?\s+(?:with|via|through|using)\s+(?:stripe|razorpay|paypal))|(?:(?:stripe|razorpay|paypal)\s+(?:payments?|checkout|billing|subscriptions?|integration)))\b",
         field="features",
         category="feature",
         summary="Feature: payments / checkout",
+    ),
+    PatternRule(
+        rule_id="FEAT_MOBILE_SUPPORT",
+        pattern=r"\b(?:mobile\s+support|mobile[- ]friendly|mobile\s+version|mobile\s+optimization|works?\s+(?:well\s+)?on\s+mobile|mobile\s+and\s+desktop(?:\s+support)?|desktop\s+and\s+mobile)\b",
+        field="features",
+        category="feature",
+        summary="Feature: mobile support",
     ),
     PatternRule(
         rule_id="FEAT_ONLINE_ORDERING",
@@ -427,7 +458,7 @@ CONFIRMED_PATTERNS: List[PatternRule] = [
     ),
     PatternRule(
         rule_id="FEAT_AUTH",
-        pattern=r"\b(?:user accounts?|login|sign[- ]?up|authentication|auth|member(?:ship)? portal|role[- ]based access)\b",
+        pattern=r"\b(?:user\s+login(?:\s+system)?|user\s+accounts?|login(?:\s+system)?|sign[- ]?up|authentication|auth|member(?:ship)? portal|role[- ]based access)\b",
         field="features",
         category="feature",
         summary="Feature: user accounts / authentication",
@@ -579,7 +610,7 @@ CONFIRMED_PATTERNS: List[PatternRule] = [
     ),
     PatternRule(
         rule_id="DATE_DURATION",
-        pattern=r"\b(?:within|in)\s+\d+\s+(?:business\s+)?(?:days?|weeks?|months?)\b",
+        pattern=r"\b(?:(?:within|in|under|inside)\s+\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?)|(?<!from\s)\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?)\s+(?:deadline|timeline|turnaround|delivery|launch|window)|(?:deadline|timeline|turnaround|delivery)\s*(?:is|of|:|-)\s*(?:about|around)?\s*\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?)|(?:deadline|timeline|turnaround|delivery)\s+(?:changed\s+|updated\s+|moved\s+|shifted\s+)?(?:from\s+\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?)\s+)?to\s+\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?))\b",
         field="deadline",
         category="date",
         summary="Explicit timeline duration stated",
@@ -594,7 +625,7 @@ CONFIRMED_PATTERNS: List[PatternRule] = [
     # Explicit budgets
     PatternRule(
         rule_id="BUDGET_CURRENCY",
-        pattern=r"(?:[$€£₹]\s?\d[\d,]*(?:\.\d{1,2})?(?:\s?[kKmM])?(?:\s*[-–to]+\s*[$€£₹]?\s?\d[\d,]*(?:\.\d{1,2})?(?:\s?[kKmM])?)?|\b(?:rs\.?|inr)\s*\d[\d,]*(?:\.\d{1,2})?(?:\s?[kKmM])?\b|\b\d+(?:\.\d+)?\s*(?:thousand|lakh|lakhs|crore|velu)\s*(?:rupees|rupaye|rupaiye|rs\.?|inr|usd|dollars?)?\b|\b\d[\d,]*(?:\s?[kK])\s*(?:usd|inr|eur|gbp|rs\.?|dollars?|rupees?)?\b|\b\d[\d,]+\s*(?:usd|inr|eur|gbp|rs\.?|dollars?|rupees|rupaye|rupaiye?)\b)",
+        pattern=r"(?:[$€£₹]\s?\d+(?:,\d{3})*(?:\.\d{1,2})?(?:\s?[kKmM])?(?:\s*[-–to]+\s*[$€£₹]?\s?\d+(?:,\d{3})*(?:\.\d{1,2})?(?:\s?[kKmM])?)?|\b(?:rs\.?|inr)\s*\d+(?:,\d{3})*(?:\.\d{1,2})?(?:\s?[kKmM])?\b|\b\d+(?:\.\d+)?\s*(?:thousand|lakh|lakhs|crore|velu)\s*(?:rupees|rupaye|rupaiye|rs\.?|inr|usd|dollars?)?\b|\b\d+(?:,\d{3})*(?:\s?[kK])\s*(?:usd|inr|eur|gbp|rs\.?|dollars?|rupees?)?\b|\b\d+(?:,\d{3})+(?:\s+(?:usd|inr|eur|gbp|rs\.?|dollars?|rupees|rupaye|rupaiye?))\b|\b\d+\s+(?:usd|inr|eur|gbp|rs\.?|dollars?|rupees|rupaye|rupaiye?)\b)",
         field="budget",
         category="budget",
         summary="Explicit budget amount stated",
@@ -602,7 +633,7 @@ CONFIRMED_PATTERNS: List[PatternRule] = [
     # Content owner
     PatternRule(
         rule_id="OWNER_CLIENT_SEND",
-        pattern=r"\b(?:(?:our\s+\w+\s+(?:team|manager|lead|staff)|we|i|client)(?:'ll| will)?\s+(?:send|provide|supply|share|give)\s+(?:all\s+|the\s+)?(?:text|copy|content|photos?|images?|assets?|media|product docs?)(?:\s+and\s+(?:text|copy|content|photos?|images?|assets?|media))*|content\s+is\s+ready|content\s+will\s+be\s+(?:provided|supplied|sent)\s+by\s+(?:me|us|our\s+team|the\s+client)|(?:we|i)\s+have\s+(?:all\s+|the\s+)?(?:photos?|images?|text|copy|content)(?:\s+ready)?|you\s+(?:write|handle|create|provide|source)\s+(?:all\s+|the\s+)?(?:copy|text|content|images?|photos?)|need you to write the (?:copy|text|content))\b",
+        pattern=rf"\b(?:(?:our\s+\w+\s+(?:team|manager|lead|staff)|we|i|(?:the\s+)?client)(?:'ll|\s+will)?\s+(?:send|provide|provides|supply|supplies|share|give)\s+(?:all\s+|the\s+|our\s+|my\s+)?{_ASSET_WORDS}(?:\s*(?:,|and)\s*(?:all\s+|the\s+|our\s+|my\s+)?{_ASSET_WORDS})*|client[- ]provided\s+{_ASSET_WORDS}(?:\s*(?:,|and)\s*{_ASSET_WORDS})*|content\s+is\s+ready|{_ASSET_WORDS}\s+(?:will\s+be|are|is)\s+(?:provided|supplied|sent)\s+by\s+(?:me|us|our\s+team|the\s+client)|(?:we|i)\s+have\s+(?:all\s+|the\s+|our\s+)?(?:photos?|photographs?|images?|text|copy|content|logos?|assets?)\s*(?:ready)?|you\s+(?:write|handle|create|provide|source)\s+(?:all\s+|the\s+)?(?:copy|text|content|images?|photos?|photographs?)|need you to write the (?:copy|text|content))\b",
         field="content_owner",
         category="responsibility",
         summary="Content ownership stated",
@@ -668,7 +699,7 @@ VAGUE_LEXICON: List[VagueRule] = [
     ),
     VagueRule(
         rule_id="VAGUE_AESTHETIC",
-        pattern=r"\bsleek\b|\bpolished\b|\bfresh\b|\beye[- ]catching\b|\bcool\b|(?<!would be )\bnice\b(?!\s+to\s+have)|\battractive\b|\bstunning\b|\bbeautiful\b",
+        pattern=r"\bsleek\b|\bpolished\b|\bfresh\b|\beye[- ]catching\b|\bcool\b|(?<!would be )\bnice\b(?!\s+to\s+have)|\battractive\b|\bstunning\b|\bbeautiful\b|\bstylish\b|\btrendy\b|\belegant\b|\bappealing\b|\b(?:great|good)[- ]looking\b",
         field="visual_style",
         category="constraint",
         note="Subjective aesthetic adjective without concrete design criteria.",
@@ -699,8 +730,16 @@ VAGUE_LEXICON: List[VagueRule] = [
         question_tpl="What specific criteria or benchmarks define \"{quote}\" for your launch?",
     ),
     VagueRule(
+        rule_id="VAGUE_PERFORMANCE",
+        pattern=r"\b(?:support(?:s|ing)?\s+(?:many|lots\s+of|thousands\s+of|heavy|high)\s+users?|high\s+(?:traffic|concurrency|load)|(?:very|super|extremely)\s+fast|fast\s+(?:loading|load\s+times?|performance|speed|response(?:\s+times?)?)|loads?\s+(?:very\s+)?fast|(?:must|should|needs?\s+to)\s+be\s+(?:very\s+)?fast|high[- ]speed)\b",
+        field="definition_of_done",
+        category="constraint",
+        note="Performance and traffic requirement stated without measurable metrics (not a delivery deadline).",
+        question_tpl="You mentioned \"{quote}\" — how many concurrent users do you expect at peak, and what target page-load or response time is required?",
+    ),
+    VagueRule(
         rule_id="VAGUE_URGENCY",
-        pattern=r"\bquickly\b|\bfast\b|\basap\b|\bas soon as possible\b|\burgent(?:ly)?\b|\bright away\b|\bimmediately\b|(?<!talk\s)(?<!speak\s)\bsoon\b|\bshortly\b|\brush\b",
+        pattern=r"\bquickly\b|\b(?:need\s+it\s+fast|build\s+(?:it|this)\s+fast|fast\s+(?:delivery|turnaround|launch)|done\s+fast|launched\s+fast)\b|\basap\b|\bas soon as possible\b|\burgent(?:ly)?\b|\bright away\b|\bimmediately\b|(?<!talk\s)(?<!speak\s)\bsoon\b|\bshortly\b|\brush\b",
         field="deadline",
         category="date",
         note="Vague urgency phrase with no specific calendar date.",
@@ -750,7 +789,7 @@ VAGUE_LEXICON: List[VagueRule] = [
     ),
     VagueRule(
         rule_id="VAGUE_BUDGET",
-        pattern=r"\blow budget\b|\btight budget\b|\bcheap(?:ly)?\b|\baffordable\b|\breasonable (?:price|rate|budget)\b|\bbudget[- ]friendly\b|\bflexible budget\b|\bgood price\b|\bcheap rate\b|\bbudget\s+(?:is|seems|can\s+be)\s+(flexible)\b",
+        pattern=r"\blow budget\b|\btight budget\b|\bcheap(?:ly)?\b|\baffordable\b|\breasonable (?:price|rate|budget)\b|\bbudget[- ]friendly\b|\bflexible budget\b|\bgood price\b|\bcheap rate\b|\bbudget\s+(?:is|seems|can\s+be)\s+(flexible|open|negotiable|tbd|unspecified)\b",
         field="budget",
         category="budget",
         note="Non-numeric budget phrasing without an actual range.",
@@ -843,6 +882,11 @@ RED_FLAG_LEXICON: List[RedFlagRule] = [
         question_tpl="You mentioned \"{quote}\" — what concrete technical deliverables count as finished for sign-off?",
     ),
 ]
+
+UNCERTAINTY_CUES_RE = re.compile(
+    r"\b(?:not\s+(?:yet\s+)?(?:sure|certain|decided)\s+(?:whether|if|about)|unsure\s+(?:whether|if|about)|not\s+sure\s+if|don't\s+know\s+(?:whether|if|yet)|haven't\s+decided\s+(?:whether|if|yet|on)|undecided\s+(?:whether|if|on|about)|still\s+(?:deciding|unsure|figuring\s+out)\s+(?:whether|if|about)|maybe\s+or\s+maybe\s+not)\b",
+    re.IGNORECASE,
+)
 
 NEGATION_CUES_RE = re.compile(
     r"\b(?:no|not|without|don't\s+need|do\s+not\s+need|don't\s+want|do\s+not\s+want|skip|exclude|won't\s+need|will\s+not\s+need|never|neither|nahi|nhi|naa|vaddu|vaddhu|oddu|akkarledu|avasarledu)\b",

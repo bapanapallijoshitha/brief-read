@@ -10,7 +10,7 @@ _PAGE_COUNT_RE = re.compile(
     re.IGNORECASE,
 )
 _MONEY_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*([kK])?")
-_DURATION_DAYS_RE = re.compile(r"\b(\d+)\s+(?:business\s+)?(days?|weeks?|months?)\b", re.IGNORECASE)
+_DURATION_DAYS_RE = re.compile(r"\b(\d+)[-\s]+(?:business\s+)?(days?|weeks?|months?)\b", re.IGNORECASE)
 _PAGE_NAME_TOKENS_RE = re.compile(
     r"\b(home|landing|about|services?|pricing|contact|faq|blog|portfolio|checkout|cart|team|testimonials)\b",
     re.IGNORECASE,
@@ -71,8 +71,10 @@ def _normalize_deadline_token(text: str) -> Optional[str]:
         return None  # vague urgency is not compared against a clarified date
     if any(k in low for k in ("no rush", "whenever", "no hurry")):
         return "relaxed"
-    m_dur = _DURATION_DAYS_RE.search(low)
-    if m_dur:
+    dur_matches = list(_DURATION_DAYS_RE.finditer(low))
+    if dur_matches:
+        # When phrase has 'from X to Y', use the updated target duration (last match)
+        m_dur = dur_matches[-1] if re.search(r"\bfrom\b.*\bto\b", low) else dur_matches[0]
         n = int(m_dur.group(1))
         unit = m_dur.group(2).lower()
         days = n * (30 if "month" in unit else 7 if "week" in unit else 1)
@@ -96,7 +98,10 @@ def _extract_urgency_bucket(text: str) -> Optional[str]:
 
 def _extract_content_actor(text: str) -> Optional[str]:
     low = text.lower()
-    if re.search(r"\b(?:we|i|client)(?:'ll| will)?\s+(?:send|provide|supply|share|give)\b", low):
+    if re.search(
+        r"\b(?:(?:we|i|(?:the\s+)?client)(?:'ll|\s+will)?\s+(?:send|provide|provides|supply|supplies|share|give)|client[- ]provided|provided\s+by\s+(?:me|us|our\s+team|the\s+client))\b",
+        low,
+    ):
         return "client"
     if re.search(r"\b(?:you|builder|freelancer|agency)\s+(?:write|handle|create|provide|source)\b|\bneed you to write\b", low):
         return "builder"

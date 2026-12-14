@@ -25,6 +25,7 @@ import {
   SAMPLE_PRESETS,
   analyzeRequestApi,
   applyApprovedScopeChanges,
+  applyScopeChangesToTraceability,
   computeEffectiveReadiness,
   computeVersionDiff,
   displayBriefFieldValue,
@@ -1522,7 +1523,9 @@ export default function App() {
       return;
     }
     scopeCheckBusyRef.current = true;
-    const baseline = lockedBrief ? lockedBrief.brief : effectiveBrief;
+    const baseline = lockedBrief
+      ? applyApprovedScopeChanges(lockedBrief.brief, scopeChanges)
+      : effectiveBrief;
     const baselineVer = lockedBrief ? lockedBrief.version : "current-draft";
     setScopeCheckLoading(true);
     setScopeCheckError(null);
@@ -1532,7 +1535,7 @@ export default function App() {
         new_message: trimmed,
         brief_version: baselineVer,
         reply_mode: scopeReplyMode,
-        baseline_requirements: analysis?.traceability ?? [],
+        baseline_requirements: effectiveTraceability,
         use_llm: false,
       });
       setScopeCheckResult(res);
@@ -1691,6 +1694,11 @@ export default function App() {
   const effectiveBrief = useMemo(
     () => applyApprovedScopeChanges(editableBrief, scopeChanges),
     [editableBrief, scopeChanges]
+  );
+
+  const effectiveTraceability = useMemo(
+    () => applyScopeChangesToTraceability(analysis?.traceability ?? [], scopeChanges),
+    [analysis?.traceability, scopeChanges]
   );
 
   const pendingScopeCount = useMemo(
@@ -3722,7 +3730,7 @@ export default function App() {
                 {/* TAB: TRACEABILITY */}
                 <div role="tabpanel" aria-labelledby="tab-traceability" hidden={activeTab !== "traceability"}>
                   <TraceabilityPanel
-                    entries={analysis.traceability ?? []}
+                    entries={effectiveTraceability}
                     onJumpToHighlight={handleJumpToHighlight}
                   />
                 </div>
@@ -3755,14 +3763,14 @@ export default function App() {
                   <ClientApprovalPanel
                     approvalStatus={approvalStatus}
                     approvalHistory={approvalHistory}
-                    traceabilityEntries={analysis.traceability ?? []}
+                    traceabilityEntries={effectiveTraceability}
                     requirementApprovals={requirementApprovals}
                     currentBrief={effectiveBrief}
                     readinessScore={(effectiveReadiness ?? analysis.readiness).score}
                     onRecordDecision={handleRecordApprovalDecision}
                     onUpdateRequirementApproval={(reqId, nextSt) => {
                       setRequirementApprovals((prev) => ({ ...prev, [reqId]: nextSt }));
-                      const tr = analysis.traceability?.find((e) => e.id === reqId);
+                      const tr = effectiveTraceability.find((e) => e.id === reqId);
                       showToast(`${tr?.req_code || "Requirement"} marked ${nextSt.replace("_", " ")}`);
                     }}
                   />

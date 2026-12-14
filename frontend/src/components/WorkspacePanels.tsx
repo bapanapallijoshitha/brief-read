@@ -927,6 +927,11 @@ export function ScopeChangeManagementPanel({
                             <div style={{ marginTop: "3px", fontSize: "var(--fs-12)" }}>
                               {sc.exact_change || sc.suggested_response}
                             </div>
+                            {sc.change_reason && (
+                              <div style={{ marginTop: "2px", fontSize: "var(--fs-12)", color: "var(--text-secondary)" }}>
+                                Reason: {sc.change_reason}
+                              </div>
+                            )}
                           </td>
                           <td>
                             <div>{sc.deliverable_impact || sc.suggested_response}</div>

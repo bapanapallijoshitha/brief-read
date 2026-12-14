@@ -541,4 +541,110 @@ runTest("stage6_six_sample_presets_match_required_labels", () => {
   assert.ok(apiMod.SAMPLE_PRESETS[5].scopeReply);
 });
 
+runTest("round3_fix_portfolio_page_scope_and_traceability_history", () => {
+  const baseBrief = [
+    { field: "project_type", label: "Deliverable / Project type", value: "portfolio website", status: "confirmed", quotes: ["portfolio website"] },
+    { field: "pages_or_scope", label: "Pages / Screens / Size", value: "Home, About, Projects and Contact pages", status: "confirmed", quotes: ["Home, About, Projects and Contact pages"] },
+    { field: "deadline", label: "Deadline", value: "Deadline: 20 days", status: "confirmed", quotes: ["Deadline: 20 days"] },
+    { field: "budget", label: "Budget", value: "$1,000", status: "confirmed", quotes: ["$1,000"] },
+  ];
+  const baseTraceability = [
+    {
+      id: "tr-1", req_code: "REQ-001", item_id: "req-1", field: "project_type", field_label: "Project Type",
+      original_sentence: "Build a portfolio website", extracted_requirement: "Project type: website",
+      classification: "confirmed", supporting_evidence: "portfolio website", source: "request",
+      span_start: 8, span_end: 25, verification_status: "verified_quote", user_review_status: "verified_auto",
+      final_decision: "portfolio website", rationale: "Explicit",
+    },
+    {
+      id: "tr-2", req_code: "REQ-002", item_id: "req-2", field: "pages_or_scope", field_label: "Pages / Scope",
+      original_sentence: "with Home, About, Projects and Contact pages.", extracted_requirement: "Named pages",
+      classification: "confirmed", supporting_evidence: "Home, About, Projects and Contact pages", source: "request",
+      span_start: 31, span_end: 70, verification_status: "verified_quote", user_review_status: "verified_auto",
+      final_decision: "Home, About, Projects and Contact pages", rationale: "Explicit",
+    },
+    {
+      id: "tr-3", req_code: "REQ-003", item_id: "req-3", field: "deadline", field_label: "Deadline",
+      original_sentence: "Deadline: 20 days.", extracted_requirement: "Explicit deadline",
+      classification: "confirmed", supporting_evidence: "Deadline: 20 days", source: "request",
+      span_start: 72, span_end: 89, verification_status: "verified_quote", user_review_status: "verified_auto",
+      final_decision: "Deadline: 20 days", rationale: "Explicit",
+    },
+  ];
+  const scopeHistory = [
+    {
+      id: "sc-1",
+      checkedAt: "2026-12-14T10:00:00Z",
+      message: "Add Blog page, add user login system, change deadline 20 -> 15 days, remove Contact page.",
+      baselineVersion: "v1",
+      replyMode: "incremental",
+      response: {
+        normalized_message: "Add Blog page, add user login system, change deadline 20 -> 15 days, remove Contact page.",
+        reply_mode: "incremental",
+        in_scope_count: 1,
+        new_item_count: 2,
+        changes_existing_count: 1,
+        removed_count: 1,
+        unclear_count: 0,
+        scope_expansion_detected: true,
+        suggested_reply: "",
+        items: [
+          {
+            id: "scp-blog", requirement_id: "REQ-NEW-001", field: "pages_or_scope", field_label: "Pages / Screens / Size",
+            classification: "new_item", change_category: "new_requirement", change_label: "Added",
+            quote: "Blog page", quote_verified: true, previous_requirement: null, updated_requirement: "Blog page",
+            suggested_response: "Add Blog page?",
+          },
+          {
+            id: "scp-login", requirement_id: "REQ-NEW-002", field: "features", field_label: "Features",
+            classification: "new_item", change_category: "new_requirement", change_label: "Added",
+            quote: "user login system", quote_verified: true, previous_requirement: null, updated_requirement: "user login system",
+            suggested_response: "Add user login?",
+          },
+          {
+            id: "scp-dl", requirement_id: "REQ-003", field: "deadline", field_label: "Deadline",
+            classification: "changes_existing", change_category: "modified_requirement", change_label: "Modified",
+            quote: "15 days", quote_verified: true, previous_requirement: "Deadline: 20 days", updated_requirement: "15 days",
+            suggested_response: "Update deadline?",
+          },
+          {
+            id: "scp-rem", requirement_id: "REQ-002", field: "pages_or_scope", field_label: "Pages / Screens / Size",
+            classification: "unclear", change_category: "removed_requirement", change_label: "Removed",
+            quote: "Contact page", quote_verified: true,
+            related_existing_value: "Home, About, Projects and Contact pages",
+            previous_requirement: "Contact page", updated_requirement: null,
+            change_reason: 'Client requested removal in reply ("Contact page")',
+            suggested_response: "Remove Contact page?",
+          },
+        ],
+      },
+      itemDecisions: {
+        "scp-blog": { decision: "approved", updatedAt: "2026-12-14T10:01:00Z" },
+        "scp-login": { decision: "pending", updatedAt: "2026-12-14T10:00:00Z" },
+        "scp-dl": { decision: "approved", updatedAt: "2026-12-14T10:01:30Z" },
+        "scp-rem": { decision: "approved", updatedAt: "2026-12-14T10:02:00Z" },
+      },
+    },
+  ];
+
+  const effective = apiMod.applyApprovedScopeChanges(baseBrief, scopeHistory);
+  const pagesBf = effective.find((f) => f.field === "pages_or_scope");
+  const dlBf = effective.find((f) => f.field === "deadline");
+  const featBf = effective.find((f) => f.field === "features");
+  assert.ok(pagesBf.value.includes("Blog page"), "Approved Blog page added");
+  assert.ok(pagesBf.value.includes("Home") && pagesBf.value.includes("Projects"), "Other pages preserved");
+  assert.ok(!/contact/i.test(pagesBf.value), "Approved Contact page removed");
+  assert.equal(dlBf.value, "15 days");
+  assert.equal(featBf, undefined, "Pending user login system MUST NOT be in working brief");
+
+  const effTr = apiMod.applyScopeChangesToTraceability(baseTraceability, scopeHistory);
+  const remTr = effTr.find((e) => e.item_id === "scp-rem");
+  const loginTr = effTr.find((e) => e.item_id === "scp-login");
+  assert.ok(remTr, "Removed Contact page preserved in traceability history");
+  assert.match(remTr.original_sentence, /Home, About, Projects and Contact pages/);
+  assert.match(remTr.final_decision, /Client requested removal/);
+  assert.equal(loginTr.classification, "unclear");
+  assert.equal(loginTr.user_review_status, "pending_review");
+});
+
 console.log(`\nALL FRONTEND UNIT TESTS PASSED: ${passed}/${passed}`);

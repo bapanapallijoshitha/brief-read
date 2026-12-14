@@ -245,6 +245,15 @@ def build_traceability(
             final_dec = bf.value if (bf and bf.value) else "Resolved by client reply"
         elif it.is_context:
             final_dec = f"Context only: {it.quote or it.summary}"
+        elif it.negation_detected:
+            final_dec = "Excluded / pending confirmation"
+        elif it.status in ("unclear", "assumption"):
+            if it.reason_code == "hedged":
+                final_dec = "Undecided / possible future scope — to be confirmed"
+            elif it.quote and it.quote_verified:
+                final_dec = f'To be confirmed — "{it.quote}"'
+            else:
+                final_dec = "To be confirmed"
         elif bf and bf.value.strip():
             final_dec = bf.value.strip()
         elif bf and bf.unclear_hint:
@@ -440,7 +449,13 @@ def build_risk_report(
             continue
         if it.status == "confirmed" and not it.negation_detected and it.display_status != "needs_check":
             continue
-        if it.field in confirmed_fields and not it.negation_detected and not it.disagreement:
+        if (
+            it.field in confirmed_fields
+            and not it.negation_detected
+            and not it.disagreement
+            and it.reason_code != "hedged"
+            and it.rule_id != "VAGUE_PERFORMANCE"
+        ):
             continue
         if it.field in seen_fields:
             continue

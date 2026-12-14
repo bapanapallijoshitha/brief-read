@@ -8,6 +8,7 @@ from .conflict_detector import (
     _extract_money_value,
     _extract_page_count,
     _normalize_deadline_token,
+    detect_conflicts,
 )
 from .lexicon import FIELD_META
 from .normalizer import normalize_text
@@ -37,6 +38,36 @@ _REMOVAL_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
+_PAGE_TOKEN_RE = re.compile(
+    r"\b(home|landing|about|services?|pricing|contact|faq|blog|portfolio|projects?|products?|gallery|testimonials?|team|checkout|cart|login|signup|register)\b",
+    re.IGNORECASE,
+)
+
+_WEBSITE_FAMILY_CUES = (
+    "website",
+    "site",
+    "portfolio",
+    "e-commerce",
+    "ecommerce",
+    "online store",
+    "webshop",
+    "web shop",
+    "landing page",
+    "web app",
+    "portal",
+)
+
+
+def _extract_named_page_tokens(text: str) -> List[str]:
+    seen: set[str] = set()
+    out: List[str] = []
+    for m in _PAGE_TOKEN_RE.finditer(text or ""):
+        tok = m.group(1).lower().rstrip("s") if m.group(1).lower() in ("services", "projects", "products", "testimonials") else m.group(1).lower()
+        if tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+    return out
+
 
 def _extract_change_reason(full_msg: str) -> Optional[str]:
     m = _REASON_PHRASE_RE.search(full_msg)
@@ -54,6 +85,11 @@ def _matches_multi_value_item(quote: str, existing: BriefField) -> bool:
         part_clean = re.sub(r"^\[[^\]]+\]\s*", "", part).strip()
         if part_clean:
             candidates.append(part_clean)
+    if existing.field == "project_type" and q_norm in ("website", "site", "web site", "the website", "the site"):
+        for cand in candidates:
+            c_norm = _norm_phrase(cand)
+            if any(cue in c_norm for cue in _WEBSITE_FAMILY_CUES):
+                return True
     for cand in candidates:
         c_norm = _norm_phrase(cand)
         if not c_norm:
@@ -129,7 +165,7 @@ def _resolve_baseline_req_id(
     new_counter: List[int],
 ) -> str:
     """Match baseline requirement by field + token similarity first; only unseen requirements get new IDs."""
-    q_words = set(re.findall(r"[a-z0-9]{3,}", quote.lower()))
+    q_words = set(re.findall(r"[a-z0-9]{3,}", quote.lower())) - {"page", "pages"}
     best_code: Optional[str] = None
     best_overlap = -1
     for tr in baseline_requirements:
@@ -143,13 +179,15 @@ def _resolve_baseline_req_id(
                 r"[a-z0-9]{3,}",
                 f"{tr.supporting_evidence or ''} {tr.final_decision or ''}".lower(),
             )
-        )
+        ) - {"page", "pages"}
         overlap = len(q_words & tr_words)
+        if field == "pages_or_scope" and _extract_page_count(quote) and _extract_page_count(tr.supporting_evidence or ""):
+            overlap = max(overlap, 1)
         if overlap > best_overlap:
             best_overlap = overlap
             best_code = code
 
-    if best_code and (best_overlap > 0 or field not in ("features", "integrations", "project_type")):
+    if best_code and (best_overlap > 0 or field not in ("features", "integrations", "project_type", "pages_or_scope")):
         used_req_ids.add(best_code)
         return best_code
 
@@ -177,17 +215,50 @@ def _classify_extracted_item(
             rel_hint = f' (currently in brief: "{rel_val}")' if rel_val else ""
             change_cat: ChangeImpactCategory = "removed_requirement" if existing else "unclear_change"
             chg_lbl: ScopeChangeLabel = "Removed" if existing else "Unclear change"
+            prev_req = quote if (rel_val and ("," in rel_val or ";" in rel_val) and quote.lower() not in rel_val.lower() + quote.lower()) else (rel_val or quote)
+            if rel_val and "," in rel_val:
+                # Preserve exact removed item name (e.g. "Contact page") rather than dumping entire page list
+                prev_req = quote
             suggested = (
                 f'This asks to exclude or drop "{quote}"{rel_hint}. '
                 "Please confirm whether to remove it from the agreed scope."
             )
-            exact_chg = f'Remove/exclude "{rel_val or quote}" -> "{quote}"'
+            exact_chg = f'Remove/exclude "{prev_req}"' + (f' (from baseline: "{rel_val}")' if rel_val and rel_val != prev_req else "")
             deliv_impact = f"Removes {meta.label.lower()} item from planned deliverables if approved."
             cost_opt = "Estimated impact (estimate): may reduce effort slightly if work has not started (estimate)."
             time_opt = "Estimated impact (estimate): may free a small amount of schedule buffer once confirmed (estimate)."
             tasks = [f"Remove/skip {meta.label.lower()} ({quote})", "Update approved Brief baseline"]
             pot_risks = [f"Dependent modules tied to {meta.label.lower()} may require adjustment.", "Baseline sign-off is invalid until removal is confirmed."]
             rec_act = f'Confirm removal of "{quote}" in writing before removing tasks.'
+            eff_reason = change_reason or (f'Client requested removal in reply ("{quote}")' if chg_lbl == "Removed" else None)
+            return ScopeCheckItem(
+                id=f"scp-{item.id}",
+                requirement_id=req_id,
+                field=item.field,
+                field_label=meta.label,
+                classification=classification,
+                change_category=change_cat,
+                change_label=chg_lbl,
+                quote=quote,
+                quote_span=item.quote_span,  # type: ignore[arg-type]
+                quote_verified=bool(item.quote_verified),
+                needs_review=True,
+                related_brief_field=existing.label if existing else None,
+                related_existing_value=rel_val,
+                previous_requirement=prev_req if chg_lbl == "Removed" else rel_val,
+                updated_requirement=None if chg_lbl == "Removed" else quote,
+                exact_change=exact_chg,
+                change_reason=eff_reason,
+                deliverable_impact=deliv_impact,
+                potential_risks=pot_risks,
+                recommended_action=rec_act,
+                approval_status="pending_approval",
+                suggested_cost_impact=cost_opt,
+                suggested_timeline_impact=time_opt,
+                affected_tasks=tasks,
+                suggested_response=suggested,
+                reason_code=item.reason_code,
+            )
         else:
             change_cat = "unclear_change"
             chg_lbl = "Unclear change"
@@ -319,7 +390,11 @@ def _classify_extracted_item(
             related_brief_field=existing.label,
             related_existing_value=existing.value,
             previous_requirement=existing.value if chg_lbl == "Unchanged" else None,
-            updated_requirement=quote,
+            updated_requirement=(
+                existing.value
+                if (chg_lbl == "Unchanged" and item.field == "project_type" and _norm_phrase(quote) in ("website", "site", "web site", "the website", "the site"))
+                else quote
+            ),
             exact_change=exact_chg,
             change_reason=change_reason,
             deliverable_impact=deliv_impact,
@@ -332,6 +407,74 @@ def _classify_extracted_item(
             suggested_response=suggested,
             reason_code=item.reason_code,
         )
+
+    # Named page additions / checks (e.g. "Blog page", "FAQ page") are tracked as independent deliverables
+    if item.field == "pages_or_scope" and _extract_page_count(quote) is None:
+        quote_pages = _extract_named_page_tokens(quote)
+        if quote_pages:
+            existing_pages = set(_extract_named_page_tokens(
+                f"{existing.value or ''} {' '.join(existing.quotes or [])}"
+            ))
+            if existing_pages and all(p in existing_pages for p in quote_pages):
+                return ScopeCheckItem(
+                    id=f"scp-{item.id}",
+                    requirement_id=req_id,
+                    field=item.field,
+                    field_label=meta.label,
+                    classification="in_scope",
+                    change_category="in_scope",
+                    change_label="Unchanged",
+                    quote=quote,
+                    quote_span=item.quote_span,  # type: ignore[arg-type]
+                    quote_verified=bool(item.quote_verified),
+                    needs_review=False,
+                    related_brief_field=existing.label,
+                    related_existing_value=existing.value,
+                    previous_requirement=existing.value,
+                    updated_requirement=quote,
+                    exact_change=f'Matches baseline "{quote}"',
+                    change_reason=change_reason,
+                    deliverable_impact="No deliverable change — already covered in agreed pages.",
+                    potential_risks=[],
+                    recommended_action="No action needed — aligns with agreed scope.",
+                    approval_status="pending_approval",
+                    suggested_cost_impact="Estimate note (estimate): no cost impact expected (within baseline).",
+                    suggested_timeline_impact="Estimate note (estimate): no schedule impact expected.",
+                    affected_tasks=[],
+                    suggested_response=f'This matches the agreed {meta.label.lower()} ("{existing.value}"). No scope change needed.',
+                    reason_code=item.reason_code,
+                )
+            return ScopeCheckItem(
+                id=f"scp-{item.id}",
+                requirement_id=req_id,
+                field=item.field,
+                field_label=meta.label,
+                classification="new_item",
+                change_category="new_requirement",
+                change_label="Added",
+                quote=quote,
+                quote_span=item.quote_span,  # type: ignore[arg-type]
+                quote_verified=bool(item.quote_verified),
+                needs_review=True,
+                related_brief_field=existing.label,
+                related_existing_value=existing.value,
+                previous_requirement=None,
+                updated_requirement=quote,
+                exact_change=f'Added new deliverable "{quote}" (not in baseline "{existing.value}")',
+                change_reason=change_reason,
+                deliverable_impact=f'Adds new page deliverable "{quote}" alongside "{existing.value}".',
+                potential_risks=[
+                    "Expands page deliverables beyond approved baseline.",
+                    "Unbudgeted design, copy layout, and QA effort if absorbed without re-quoting.",
+                ],
+                recommended_action="Decide whether to approve as an added deliverable, swap a page, or defer to Phase 2.",
+                approval_status="pending_approval",
+                suggested_cost_impact="Estimated impact (estimate): adding a new page deliverable may increase design/build effort — review before quoting.",
+                suggested_timeline_impact="Estimated impact (estimate): may add about 1–2 days depending on page layout and content (estimate).",
+                affected_tasks=[f"Design & build {quote}", "Update deliverables checklist"],
+                suggested_response=f'This adds a new page deliverable outside the agreed scope ("{quote}"). Options: approve as add-on, swap an existing page, or move to Phase 2.',
+                reason_code=item.reason_code,
+            )
 
     # Single-value confirmed field: compare against confirmed brief value
     if _matches_single_value(item.field, quote, existing):
@@ -526,9 +669,9 @@ def run_scope_check(payload: ScopeCheckRequest) -> ScopeCheckResponse:
     }
 
     extracted_items, _ = run_rule_engine_on_source(norm_msg, "reply", "scp")
-    # Also catch single named extra pages (e.g. "FAQ page", "pricing page", "portfolio page") in scope replies
+    # Also catch single named extra pages not covered by rule engine as page deliverables
     extra_page_re = re.compile(
-        r"\b(?:faq|pricing|portfolio|gallery|testimonials|services|team)\s+page\b",
+        r"\b(?:faq|pricing|portfolio|gallery|testimonials|services|team|blog|contact|home|about|projects?|products?)\s+pages?\b",
         re.IGNORECASE,
     )
     extra_idx = 0
@@ -543,11 +686,11 @@ def run_scope_check(payload: ScopeCheckRequest) -> ScopeCheckResponse:
         extracted_items.append(
             ReviewItem(
                 id=f"scp-page-{extra_idx}",
-                category="feature",
-                field="features",
-                field_label=FIELD_META["features"].label,
+                category="deliverable",
+                field="pages_or_scope",
+                field_label=FIELD_META["pages_or_scope"].label,
                 status="unclear" if neg else "confirmed",
-                summary=f"Page addition/removal: {q_txt}",
+                summary=f"Page deliverable addition/removal: {q_txt}",
                 quote=q_txt,
                 quote_span=QuoteSpan(start=s, end=e, source="reply", text=q_txt),
                 detected_by="rules",
@@ -558,6 +701,19 @@ def run_scope_check(payload: ScopeCheckRequest) -> ScopeCheckResponse:
             )
         )
 
+    conflicts_in_reply = detect_conflicts(
+        [it for it in extracted_items if it.superseded_by is None]
+    )
+    if conflicts_in_reply:
+        conflict_fields_in_reply = {c.field for c in conflicts_in_reply}
+        for it in extracted_items:
+            if it.field in conflict_fields_in_reply and it.superseded_by is None:
+                it.status = "unclear"
+                it.needs_user_check = True
+                it.disagreement = True
+                it.reason_code = "disagreement"
+                it.note = "Contradictory statements within follow-up reply — clarify before updating scope."
+
     actionable = [
         it
         for it in extracted_items
@@ -566,11 +722,13 @@ def run_scope_check(payload: ScopeCheckRequest) -> ScopeCheckResponse:
         and it.category != "context"
         and it.quote
         and it.quote_span is not None
+        and it.superseded_by is None
     ]
 
     used_req_ids: set[str] = set()
     new_counter = [0]
     classified: List[ScopeCheckItem] = []
+    seen_classified_keys: set[tuple[str, str, str]] = set()
     for it in actionable:
         req_id = _resolve_baseline_req_id(
             it.field,
@@ -579,7 +737,16 @@ def run_scope_check(payload: ScopeCheckRequest) -> ScopeCheckResponse:
             used_req_ids,
             new_counter,
         )
-        classified.append(_classify_extracted_item(it, confirmed_map, norm_msg, req_id=req_id))
+        sc_item = _classify_extracted_item(it, confirmed_map, norm_msg, req_id=req_id)
+        dedup_key = (
+            sc_item.field,
+            sc_item.change_label or sc_item.change_category or "",
+            _norm_phrase(sc_item.quote or ""),
+        )
+        if dedup_key in seen_classified_keys:
+            continue
+        seen_classified_keys.add(dedup_key)
+        classified.append(sc_item)
 
     if payload.reply_mode == "replace" and confirmed_map:
         classified.extend(

@@ -3463,4 +3463,280 @@ def test_stage6_unrelated_statements_never_produce_conflicts():
     assert res.conflicts == []
 
 
+def test_round3_fix_dental_clinic_workflow():
+    msg = (
+        "We need a website for a dental clinic with five pages, an appointment request form, "
+        "a 30-day deadline, a $4,500 budget, and mobile support. "
+        "We will provide our logo and photographs. I am not sure whether online payment is required yet."
+    )
+    res = analyze_request(AnalyzeRequest(request_text=msg, use_llm=False))
+    by_field_status = {(it.field, it.status, (it.quote or "").lower()) for it in res.review_items if it.status != "missing"}
+
+    assert ("project_type", "confirmed", "website") in by_field_status
+    assert not any(
+        it.field == "project_type" and "logo" in (it.quote or "").lower()
+        for it in res.review_items
+    )
+    assert ("pages_or_scope", "confirmed", "five pages") in by_field_status
+    assert ("features", "confirmed", "appointment request form") in by_field_status
+    assert ("features", "confirmed", "mobile support") in by_field_status
+
+    dl = next(it for it in res.review_items if it.field == "deadline" and it.status == "confirmed")
+    assert dl.quote == "30-day deadline"
+    assert dl.normalized_value == 30.0
+    assert dl.normalized_unit == "days"
+
+    bud = next(it for it in res.review_items if it.field == "budget" and it.status == "confirmed")
+    assert bud.quote == "$4,500"
+    assert bud.normalized_value == 4500.0
+    assert bud.normalized_unit == "USD"
+
+    owner = next(it for it in res.review_items if it.field == "content_owner" and it.status == "confirmed")
+    assert "logo" in (owner.quote or "").lower() and "photographs" in (owner.quote or "").lower()
+
+    pay = next(
+        it
+        for it in res.review_items
+        if it.field == "features" and "online payment" in (it.quote or "").lower()
+    )
+    assert pay.status == "unclear"
+    assert pay.reason_code == "hedged"
+    assert pay.negation_detected is False
+
+    # Grammatical online payment question and no unnecessary questions for supplied facts
+    pay_qs = [q for q in res.questions if "online payment" in q.question.lower()]
+    assert len(pay_qs) == 1
+    assert "should sure" not in pay_qs[0].question.lower()
+    assert "undecided" in pay_qs[0].question.lower()
+
+    q_fields = {q.field for q in res.questions}
+    for supplied in ("pages_or_scope", "deadline", "budget", "content_owner", "project_type"):
+        assert supplied not in q_fields
+
+    # No duplicate active traceability signatures
+    active_tr = [t for t in res.traceability if not t.is_duplicate]
+    assert len({t.req_code for t in active_tr}) == len(active_tr)
+
+
+def test_round3_fix_ecommerce_clothing_workflow():
+    msg = (
+        "We want an e-commerce clothing website with product pages, shopping cart and payment options. "
+        "The design should look modern and attractive. We want it as soon as possible and our budget is flexible. "
+        "It must be very fast and support many users. We may need an admin dashboard later."
+    )
+    res = analyze_request(AnalyzeRequest(request_text=msg, use_llm=False))
+    active = [it for it in res.review_items if it.status != "missing"]
+
+    assert any(it.field == "project_type" and it.status == "confirmed" and "e-commerce clothing website" in (it.quote or "").lower() for it in active)
+    # No duplicate generic "e-commerce" feature inside project_type span
+    assert not any(it.rule_id == "FEAT_ECOMMERCE" for it in active)
+
+    assert any(it.field == "pages_or_scope" and it.status == "confirmed" and "product pages" in (it.quote or "").lower() for it in active)
+    assert any(it.field == "features" and it.status == "confirmed" and "shopping cart" in (it.quote or "").lower() for it in active)
+    assert any(it.field == "features" and it.status == "confirmed" and "payment options" in (it.quote or "").lower() for it in active)
+
+    # Design expectations flagged vague
+    assert any(it.field == "visual_style" and it.status == "unclear" for it in active)
+
+    # Unspecified deadline and budget
+    dl = next(it for it in active if it.field == "deadline")
+    assert dl.status == "unclear"
+    assert "as soon as possible" in (dl.quote or "").lower()
+    assert dl.normalized_display == "date not resolved"
+    bud = next(it for it in active if it.field == "budget")
+    assert bud.status == "unclear"
+
+    # Performance separated from deadlines and classified as performance criteria
+    perf_items = [it for it in active if it.rule_id == "VAGUE_PERFORMANCE"]
+    assert len(perf_items) >= 2
+    assert all(it.field == "definition_of_done" for it in perf_items)
+    assert all("fast" not in (dl.quote or "").lower() for dl in [it for it in active if it.field == "deadline"])
+
+    perf_qs = [q for q in res.questions if "concurrent users" in q.question.lower()]
+    assert len(perf_qs) == 1
+    assert "response time" in perf_qs[0].question.lower() or "page-load" in perf_qs[0].question.lower()
+
+    # Possible future scope ("admin dashboard later") kept hedged / unclear, not confirmed
+    admin = next(it for it in active if it.field == "features" and "admin dashboard" in (it.quote or "").lower())
+    assert admin.status == "unclear"
+    assert admin.reason_code == "hedged"
+    assert any("admin dashboard" in q.question.lower() for q in res.questions)
+
+
+def test_round3_fix_portfolio_scope_change_workflow():
+    base_msg = (
+        "Build a portfolio website with Home, About, Projects and Contact pages. "
+        "Deadline: 20 days. Budget: $1,000. Client provides content and images."
+    )
+    base = analyze_request(AnalyzeRequest(request_text=base_msg, use_llm=False))
+    base_brief_map = {bf.field: bf for bf in base.brief}
+    assert "portfolio website" in base_brief_map["project_type"].value.lower()
+    assert "contact" in base_brief_map["pages_or_scope"].value.lower()
+    assert base_brief_map["deadline"].value == "Deadline: 20 days"
+    assert base_brief_map["budget"].value == "$1,000"
+    assert base_brief_map["content_owner"].status == "confirmed"
+
+    # Unique stable REQ IDs in baseline
+    req_codes = [t.req_code for t in base.traceability]
+    assert len(req_codes) == len(set(req_codes))
+
+    reply_msg = (
+        "Please update the website: add Blog page, add user login system, "
+        "change deadline from 20 days to 15 days, budget remains $1,000, remove Contact page."
+    )
+    resp = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": [bf.model_dump() for bf in base.brief],
+            "baseline_requirements": [tr.model_dump() for tr in base.traceability],
+            "new_message": reply_msg,
+            "brief_version": "v1",
+            "reply_mode": "incremental",
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    items = data["items"]
+
+    # Portfolio website preserved (no Added/Modified project_type from "the website")
+    pt_items = [it for it in items if it["field"] == "project_type"]
+    assert all(it["change_label"] == "Unchanged" for it in pt_items)
+    assert not any(it["change_label"] in ("Added", "Modified") and it["field"] == "project_type" for it in items)
+
+    # Blog page added as deliverable (pages_or_scope)
+    blog = next(it for it in items if "blog page" in (it["quote"] or "").lower())
+    assert blog["change_label"] == "Added"
+    assert blog["change_category"] == "new_requirement"
+    assert blog["field"] == "pages_or_scope"
+    assert blog["approval_status"] == "pending_approval"
+
+    # Login system added
+    login = next(it for it in items if "login" in (it["quote"] or "").lower())
+    assert login["change_label"] == "Added"
+    assert login["change_category"] == "new_requirement"
+    assert login["field"] == "features"
+
+    # Deadline changed from 20 to 15 days (Modified, no duplicate Unchanged 20 days)
+    dl_items = [it for it in items if it["field"] == "deadline"]
+    assert len(dl_items) == 1
+    assert dl_items[0]["change_label"] == "Modified"
+    assert dl_items[0]["previous_requirement"] == "Deadline: 20 days"
+    assert dl_items[0]["updated_requirement"] == "15 days"
+    dl_base_tr = next(t for t in base.traceability if t.field == "deadline")
+    assert dl_items[0]["requirement_id"] == dl_base_tr.req_code
+
+    # Budget $1,000 remains Unchanged
+    bud_items = [it for it in items if it["field"] == "budget"]
+    assert len(bud_items) == 1
+    assert bud_items[0]["change_label"] == "Unchanged"
+    assert "$1,000" in bud_items[0]["quote"]
+    bud_base_tr = next(t for t in base.traceability if t.field == "budget")
+    assert bud_items[0]["requirement_id"] == bud_base_tr.req_code
+
+    # Contact page explicitly removed with baseline evidence & removal reason preserved
+    rem_items = [it for it in items if it["change_label"] == "Removed"]
+    assert len(rem_items) == 1
+    rem = rem_items[0]
+    assert rem["field"] == "pages_or_scope"
+    assert rem["previous_requirement"] == "Contact page"
+    assert rem["updated_requirement"] is None
+    assert "home, about, projects and contact" in (rem["related_existing_value"] or "").lower()
+    assert rem["change_reason"] and "contact page" in rem["change_reason"].lower()
+    assert rem["needs_review"] is True
+    assert rem["approval_status"] == "pending_approval"
+
+    # No duplicate requirement entries
+    assert len({(it["field"], it["change_label"], it["quote"].lower()) for it in items}) == len(items)
+
+
+def test_round3_fix_scope_check_edge_cases():
+    base = analyze_request(
+        AnalyzeRequest(
+            request_text=(
+                "Build a portfolio website with Home, About, Projects and Contact pages. "
+                "Deadline: 20 days. Budget: $1,000. Client provides content and images."
+            ),
+            use_llm=False,
+        )
+    )
+    brief_payload = [bf.model_dump() for bf in base.brief]
+    tr_payload = [tr.model_dump() for tr in base.traceability]
+
+    # 1. Empty / whitespace-only reply rejected cleanly
+    r_empty = client.post(
+        "/api/v1/scope-check",
+        json={"confirmed_brief": brief_payload, "new_message": "   \n  ", "brief_version": "v1"},
+    )
+    assert r_empty.status_code in (400, 422)
+
+    # 2. Irrelevant reply returns zero changes
+    r_irrel = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": brief_payload,
+            "new_message": "Thanks, sounds great! Looking forward to speaking next week.",
+            "brief_version": "v1",
+        },
+    )
+    assert r_irrel.status_code == 200
+    d_irrel = r_irrel.json()
+    assert d_irrel["scope_expansion_detected"] is False
+    assert d_irrel["new_item_count"] == 0 and d_irrel["changes_existing_count"] == 0 and d_irrel["removed_count"] == 0
+
+    # 3. Repeated unchanged values in same reply deduplicated
+    r_dup = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": brief_payload,
+            "baseline_requirements": tr_payload,
+            "new_message": "Budget is $1,000. Again confirming budget remains $1,000.",
+            "brief_version": "v1",
+        },
+    )
+    assert r_dup.status_code == 200
+    assert len([it for it in r_dup.json()["items"] if it["field"] == "budget"]) == 1
+
+    # 4. Contradictory reply flags Unclear change instead of silently updating
+    r_con = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": brief_payload,
+            "baseline_requirements": tr_payload,
+            "new_message": "We need completion in 10 days. Deliver within 25 days.",
+            "brief_version": "v1",
+        },
+    )
+    assert r_con.status_code == 200
+    dl_con = [it for it in r_con.json()["items"] if it["field"] == "deadline"]
+    assert dl_con and all(it["change_label"] == "Unclear change" and it["needs_review"] is True for it in dl_con)
+
+    # 5. Multiple consecutive replies (simulated updated working brief after approving Reply 1 -> Reply 2)
+    updated_brief = [bf.model_dump() for bf in base.brief]
+    for bf in updated_brief:
+        if bf["field"] == "deadline":
+            bf["value"] = "15 days"
+            bf["quotes"] = ["15 days"]
+        elif bf["field"] == "pages_or_scope":
+            bf["value"] = "Home, About, Projects pages; Blog page"
+    r_rep2 = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": updated_brief,
+            "baseline_requirements": tr_payload,
+            "new_message": "Keep Blog page, add Pricing page, move deadline to 12 days.",
+            "brief_version": "v1",
+            "reply_mode": "incremental",
+        },
+    )
+    assert r_rep2.status_code == 200
+    rep2_items = r_rep2.json()["items"]
+    assert any(it["change_label"] == "Unchanged" and "blog" in it["quote"].lower() for it in rep2_items)
+    assert any(it["change_label"] == "Added" and "pricing" in it["quote"].lower() for it in rep2_items)
+    mod_dl2 = next(it for it in rep2_items if it["field"] == "deadline")
+    assert mod_dl2["change_label"] == "Modified"
+    assert mod_dl2["previous_requirement"] == "15 days"
+    assert "12 days" in mod_dl2["updated_requirement"]
+
+
+
 

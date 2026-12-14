@@ -29,20 +29,44 @@ from .schemas import (
 
 _PRIORITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 _NEGATION_PREFIX_RE = re.compile(
-    r"^(?:do\s+not\s+need|don't\s+need|do\s+not\s+want|don't\s+want|will\s+not\s+need|won't\s+need|no\s+need\s+for|without|exclude|skip|never|neither|not|no|nahi|nhi|vaddu|vaddhu|oddu)\b[\s:,-]*",
+    r"^(?:do\s+not\s+need|don't\s+need|do\s+not\s+want|don't\s+want|will\s+not\s+need|won't\s+need|no\s+need\s+for|without|exclude|skip|never|neither|not|no|nahi|nhi|naa|vaddu|vaddhu|oddu)\b[\s:,-]*",
     re.IGNORECASE,
 )
-_NEGATION_SUFFIX_RE = re.compile(r"\s+\b(?:needed|required|now)\b\s*$", re.IGNORECASE)
+_NEGATION_LEFTOVER_RE = re.compile(
+    r"^(?:sure\s+(?:whether|if)|whether|if)\b[\s:,-]*",
+    re.IGNORECASE,
+)
+_NEGATION_SUFFIX_RE = re.compile(r"\s+\b(?:needed|required|now|yet)\b\s*$", re.IGNORECASE)
 _SINGLE_PAGE_RE = re.compile(r"\bsingle[- ]page\b", re.IGNORECASE)
+_UNCERTAINTY_CUE_CHECK_RE = re.compile(
+    r"\b(?:not\s+(?:yet\s+)?(?:sure|certain|decided)|unsure|don't\s+know|haven't\s+decided|undecided|still\s+(?:deciding|unsure)|yet)\b",
+    re.IGNORECASE,
+)
 
 
 def _extract_negation_subject(quote: str) -> str:
     """Strip negation cue words to recover the subject noun phrase; fallback to full quote if empty."""
     cleaned = _NEGATION_PREFIX_RE.sub("", quote.strip()).strip()
+    cleaned = _NEGATION_LEFTOVER_RE.sub("", cleaned).strip()
     cleaned = _NEGATION_SUFFIX_RE.sub("", cleaned).strip(" .,;:-")
     if not cleaned:
         return quote.strip()
     return cleaned
+
+
+def _hedged_question_text(quote: str, cue_word: Optional[str]) -> str:
+    """Generate a grammatical clarification question for undecided or possible future scope."""
+    cue = (cue_word or "").strip()
+    if cue and _UNCERTAINTY_CUE_CHECK_RE.search(cue):
+        return (
+            f'You mentioned being undecided about "{quote}" — '
+            f"should {quote} be included in v1, left out, or treated as optional?"
+        )
+    return (
+        f'You noted "{quote}" as possible future or optional scope'
+        + (f" ({cue})" if cue else "")
+        + f" — should {quote} be included in current scope or saved for a later phase?"
+    )
 
 
 def _extract_single_vs_n_pages(quote_a: str, quote_b: str) -> Optional[int]:
@@ -62,7 +86,11 @@ def _q_spans_overlap(a: QuoteSpan, b: QuoteSpan) -> bool:
     return a.source == b.source and not (a.end <= b.start or b.end <= a.start)
 
 
-def _tailored_vague_question(quote: str, field: FieldName) -> str:
+def _tailored_vague_question(quote: str, field: FieldName, rule_id: Optional[str] = None) -> str:
+    if rule_id:
+        for rule in VAGUE_LEXICON:
+            if rule.rule_id == rule_id:
+                return rule.question_tpl.format(quote=quote)
     for rule in VAGUE_LEXICON:
         if rule.field == field and re.search(rule.pattern, quote, re.IGNORECASE):
             return rule.question_tpl.format(quote=quote)
@@ -391,16 +419,37 @@ def build_questions(
 
     # 2. Ambiguous correction confirmation & unclear items
     seen_non_neg_fields: set[FieldName] = set(conflict_fields)
+    seen_rule_keys: set[Tuple[str, str]] = set()
     unclear_items = [it for it in active_items if it.status == "unclear" and not it.is_context]
     missing_items = [it for it in active_items if it.status in ("missing", "assumption") and not it.is_context]
 
     for it in unclear_items:
-        # Skip non-negated vague question if field already explicitly confirmed elsewhere
-        if it.field in confirmed_fields and not it.negation_detected and not it.disagreement and not it.ambiguous_correction:
+        is_explicit_hedged = it.reason_code == "hedged"
+        is_perf_vague = it.rule_id == "VAGUE_PERFORMANCE"
+        # Skip non-negated vague question if field already explicitly confirmed elsewhere,
+        # except for explicitly hedged items (e.g. undecided or possible future features) and performance criteria.
+        if (
+            it.field in confirmed_fields
+            and not it.negation_detected
+            and not it.disagreement
+            and not it.ambiguous_correction
+            and not is_explicit_hedged
+            and not is_perf_vague
+        ):
             continue
-        if it.field in seen_non_neg_fields and not it.negation_detected and not it.ambiguous_correction:
+        if (
+            it.field in seen_non_neg_fields
+            and not it.negation_detected
+            and not it.ambiguous_correction
+            and not is_explicit_hedged
+            and not is_perf_vague
+        ):
             continue
-        if not it.negation_detected and not it.ambiguous_correction:
+        if is_perf_vague and (it.field, "VAGUE_PERFORMANCE") in seen_rule_keys:
+            continue
+        if it.rule_id:
+            seen_rule_keys.add((it.field, it.rule_id))
+        if not it.negation_detected and not it.ambiguous_correction and not is_explicit_hedged:
             seen_non_neg_fields.add(it.field)
         meta = FIELD_META[it.field]
 
@@ -421,11 +470,35 @@ def build_questions(
             q_id = f"q-{it.id}"
             subject = _extract_negation_subject(it.quote)
             q_text = f'You said "{it.quote}". Should {subject} be left out of this project completely?'
+        elif is_explicit_hedged and it.quote:
+            prio_kind = 1 if overlaps_rf else 2
+            q_prio = "high" if overlaps_rf else meta.priority
+            q_id = f"q-{it.id}"
+            q_text = _hedged_question_text(it.quote, it.cue_word)
         elif it.quote:
             prio_kind = 1 if overlaps_rf else 2
             q_prio = "high" if overlaps_rf else meta.priority
             q_id = f"q-{it.id}"
-            q_text = _tailored_vague_question(it.quote, it.field)
+            q_quote = it.quote
+            extra_perf_spans: List[QuoteSpan] = []
+            extra_perf_frags: List[str] = []
+            if is_perf_vague:
+                perf_peers = [
+                    p
+                    for p in unclear_items
+                    if p.rule_id == "VAGUE_PERFORMANCE" and p.quote and p.id != it.id
+                ]
+                if perf_peers:
+                    perf_quotes = [it.quote]
+                    for peer in perf_peers:
+                        if peer.quote and peer.quote.lower() not in {pq.lower() for pq in perf_quotes}:
+                            perf_quotes.append(peer.quote)
+                            extra_perf_frags.append(peer.quote)
+                        if peer.quote_span:
+                            extra_perf_spans.append(peer.quote_span)
+                    if len(perf_quotes) > 1:
+                        q_quote = '" and "'.join(perf_quotes)
+            q_text = _tailored_vague_question(q_quote, it.field, it.rule_id)
         else:
             prio_kind = 2
             q_prio = meta.priority
@@ -442,8 +515,8 @@ def build_questions(
             reason=it.note or f'Unclear wording: "{it.quote}"',
             basis_quote=it.quote,
         )
-        spans = [it.quote_span] if it.quote_span else []
-        frags = [it.quote] if it.quote else []
+        spans = ([it.quote_span] if it.quote_span else []) + (extra_perf_spans if not it.ambiguous_correction and not it.negation_detected and not is_explicit_hedged and it.quote else [])
+        frags = ([it.quote] if it.quote else []) + (extra_perf_frags if not it.ambiguous_correction and not it.negation_detected and not is_explicit_hedged and it.quote else [])
         candidates.append((prio_kind, overlaps_rf, q_obj, spans, frags))
 
     # 2b. Red-flag questions (never low impact; deduplicated against overlapping spans below)
