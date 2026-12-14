@@ -1427,8 +1427,14 @@ textarea {
   .mobile-segment-bar,
   .mobile-bottom-bar,
   .app-footer,
+  .ui-toast,
   .no-print,
   main > :not(.print-only-sheet) {
+    display: none !important;
+  }
+
+  .print-only-sheet button,
+  .print-only-sheet .ui-btn {
     display: none !important;
   }
 

@@ -311,7 +311,7 @@ export function Toast({
 }) {
   if (!message) return null;
   return (
-    <div className="ui-toast" role="status" aria-live="polite">
+    <div className="ui-toast no-print" role="status" aria-live="polite">
       <span>{message}</span>
       <div className="ui-toast-actions">
         {onUndo && (

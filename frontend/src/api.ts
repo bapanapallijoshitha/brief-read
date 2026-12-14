@@ -602,6 +602,10 @@ export function formatBriefAsMarkdown(
         const valDiff = sc.previous_requirement
           ? `"${sc.previous_requirement}" -> "${sc.updated_requirement || "Removed"}"`
           : `"${sc.updated_requirement || sc.quote}"`;
+        const quoteNote =
+          sc.quote && sc.quote_verified !== false
+            ? ` | Client quote: "${sc.quote}"`
+            : "";
         const estCost = sc.suggested_cost_impact
           ? (/estimate/i.test(sc.suggested_cost_impact) ? sc.suggested_cost_impact : `${sc.suggested_cost_impact} (estimate)`)
           : "";
@@ -609,7 +613,7 @@ export function formatBriefAsMarkdown(
           ? (/estimate/i.test(sc.suggested_timeline_impact) ? sc.suggested_timeline_impact : `${sc.suggested_timeline_impact} (estimate)`)
           : "";
         lines.push(
-          `- **[${lbl}]** ${sc.field_label} (${valDiff}) — Approval: **${statusTxt}**${tsTxt}${estCost ? ` | Cost note: ${estCost}` : ""}${estTime ? ` | Timeline note: ${estTime}` : ""}`
+          `- **[${lbl}]** ${sc.field_label} (${valDiff})${quoteNote} — Approval: **${statusTxt}**${tsTxt}${estCost ? ` | Cost note: ${estCost}` : ""}${estTime ? ` | Timeline note: ${estTime}` : ""}`
         );
       }
       lines.push("");

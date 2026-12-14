@@ -84,7 +84,7 @@ def main():
             time.sleep(0.25)
     assert "default-src 'self'" in csp_header, f"Expected active CSP header, got: {csp_header!r}"
 
-    with tempfile.TemporaryDirectory() as profile_dir, tempfile.TemporaryDirectory() as download_dir, tempfile.TemporaryDirectory() as upload_dir:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile_dir, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as download_dir, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as upload_dir:
         dl_path = Path(download_dir)
         up_path = Path(upload_dir)
 
@@ -362,6 +362,70 @@ def main():
                 msg_id += 1
                 assert restored_scope == ["Approved", "Rejected"], restored_scope
 
+                # 9. Verify Print-to-PDF media hides toasts, buttons, and controls
+                cdp_eval(ws, msg_id, """(() => {
+                  const cp = [...document.querySelectorAll('button')].find(b => /Copy template reply/i.test(b.textContent || ''));
+                  if (cp) cp.click();
+                  return true;
+                })()""")
+                msg_id += 1
+                time.sleep(0.2)
+                cdp_call(ws, msg_id, "Emulation.setEmulatedMedia", {"media": "print"})
+                msg_id += 1
+                print_check = cdp_eval(ws, msg_id, """(() => {
+                  const toast = document.querySelector('.ui-toast');
+                  const header = document.querySelector('.top-header');
+                  const sheet = document.querySelector('.print-only-sheet');
+                  return {
+                    toastHidden: toast ? getComputedStyle(toast).display === 'none' : true,
+                    headerHidden: header ? getComputedStyle(header).display === 'none' : false,
+                    sheetVisible: sheet ? getComputedStyle(sheet).display === 'block' : false,
+                  };
+                })()""")
+                msg_id += 1
+                cdp_call(ws, msg_id, "Emulation.setEmulatedMedia", {"media": ""})
+                msg_id += 1
+                assert print_check["toastHidden"] and print_check["headerHidden"] and print_check["sheetVisible"], print_check
+
+                # 10. Simulate localStorage.setItem throwing QuotaExceededError -> warning shown & app stays usable
+                cdp_eval(ws, msg_id, """(() => {
+                  Storage.prototype.setItem = function() {
+                    const e = new DOMException('QuotaExceededError', 'QuotaExceededError');
+                    throw e;
+                  };
+                  const ta = document.querySelector('textarea');
+                  const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+                  setter.call(ta, 'Need a 3-page website with contact form and $900 budget.');
+                  ta.dispatchEvent(new Event('input', { bubbles: true }));
+                  const analyze = [...document.querySelectorAll('button')].find(b => /Analyse|Analyze/i.test(b.textContent || '') && !b.disabled);
+                  if (analyze) analyze.click();
+                  return true;
+                })()""")
+                msg_id += 1
+                storage_res = None
+                for _ in range(30):
+                    time.sleep(0.3)
+                    storage_res = cdp_eval(ws, msg_id, """(() => {
+                      const briefTab = document.getElementById('tab-brief');
+                      if (briefTab && briefTab.getAttribute('aria-selected') !== 'true') {
+                        briefTab.click();
+                      }
+                      const alerts = [...document.querySelectorAll('[role="alert"]')].map(e => e.textContent || '');
+                      const body = document.body.innerText || '';
+                      const ok = alerts.some(a => /storage|full|quota|backup/i.test(a)) && body.includes('Project Readiness') && body.includes('$900');
+                      return {
+                        ok,
+                        alerts,
+                        hasStorageWarning: alerts.some(a => /storage|full|quota|backup/i.test(a)),
+                        stillUsable: body.includes('Project Readiness') && body.includes('$900'),
+                      };
+                    })()""")
+                    msg_id += 1
+                    if storage_res and storage_res.get("ok"):
+                        break
+                assert storage_res and storage_res["hasStorageWarning"], storage_res
+                assert storage_res["stillUsable"], storage_res
+
                 print(json.dumps({
                     "csp_active": True,
                     "md_exported": md_file.name,
@@ -370,6 +434,8 @@ def main():
                     "malformed_rejected": True,
                     "restored_cards": restored_cards,
                     "restored_scope_approvals": restored_scope,
+                    "print_check": print_check,
+                    "storage_quota_browser_check": storage_res,
                 }, indent=2))
                 print("STAGE3_BROWSER_VERIFY_OK")
         finally:
