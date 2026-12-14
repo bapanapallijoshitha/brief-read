@@ -3244,3 +3244,223 @@ def test_stage2_questions_strictly_high_priority_first_even_with_correction():
     assert tpl.index(first_high.question) < tpl.index(corr_q.question)
 
 
+def test_stage6_empty_message_rejected_422():
+    client = TestClient(app)
+    r = client.post("/api/analyze", json={"request_text": "", "use_llm": False})
+    assert r.status_code == 422
+
+
+def test_stage6_whitespace_only_rejected_422():
+    client = TestClient(app)
+    r = client.post("/api/analyze", json={"request_text": "   \n\t  ", "use_llm": False})
+    assert r.status_code == 422
+
+
+def test_stage6_over_length_limit_rejected_422_without_echo():
+    from app.schemas import MAX_REQUEST_LENGTH, MAX_REPLY_LENGTH
+
+    client = TestClient(app)
+    secret_marker = "OVERLIMIT_SECRET_MARKER_XYZ"
+    too_long = secret_marker + ("x" * (MAX_REQUEST_LENGTH + 50))
+    r1 = client.post("/api/analyze", json={"request_text": too_long, "use_llm": False})
+    assert r1.status_code == 422
+    assert secret_marker not in r1.text
+
+    too_long_rep = secret_marker + ("y" * (MAX_REPLY_LENGTH + 50))
+    r2 = client.post(
+        "/api/analyze",
+        json={"request_text": "Build a website", "replies": [too_long_rep], "use_llm": False},
+    )
+    assert r2.status_code == 422
+    assert secret_marker not in r2.text
+
+
+def test_stage6_emoji_and_special_characters_preserved():
+    msg = "🚀 Need a 5-page React website (\"pro\" look!) — budget ₹50,000 & launch by 20 December ✨"
+    res = analyze_request(AnalyzeRequest(request_text=msg, use_llm=False))
+    assert "🚀" in res.normalized_request
+    assert "✨" in res.normalized_request
+    budget_it = next(it for it in res.review_items if it.field == "budget" and it.status == "confirmed")
+    assert budget_it.normalized_unit == "INR"
+    assert budget_it.normalized_value == 50000.0
+    assert budget_it.quote and budget_it.quote in msg
+
+
+def test_stage6_pasted_html_script_returned_as_plain_text():
+    xss = "<script>window.__xss=1</script><img src=x onerror=alert(1)> Need a 5-page website, budget $1,000."
+    client = TestClient(app)
+    r = client.post("/api/analyze", json={"request_text": xss, "use_llm": False})
+    assert r.status_code == 200
+    data = r.json()
+    assert "<script>window.__xss=1</script>" in data["normalized_request"]
+
+
+def test_stage6_mixed_telugu_romanised_basic_and_mocked_ai(monkeypatch):
+    import app.llm_adapter as la
+
+    msg = "Website kavali twaraga, 5 pages, budget 50k. Naku login vaddu, shayad gallery page kavali."
+    basic = analyze_request(AnalyzeRequest(request_text=msg, use_llm=False))
+    assert basic.language_notice.confidence == "low"
+    assert basic.verification.provider == "basic"
+    # Quotes must match original text verbatim without silent translation
+    for it in basic.review_items:
+        if it.quote:
+            assert it.quote.lower() in msg.lower()
+    # Uncertain / hedged / negated items never marked Confirmed
+    assert any(it.field == "deadline" and it.status == "unclear" and it.quote and "twaraga" in it.quote.lower() for it in basic.review_items)
+    # 50k currency never assumed INR
+    bud = next(it for it in basic.review_items if it.field == "budget")
+    assert bud.normalized_unit is None
+
+    def fake_groq(req_text, rep_text=None, replies_list=None, deadline_monotonic=None):
+        env = la.LLMExtractionEnvelope.model_validate({
+            "items": [
+                {"category": "feature", "field": "features", "status": "unclear", "quote": "shayad gallery page", "reason_code": "hedged"},
+                {"category": "budget", "field": "budget", "status": "confirmed", "quote": "INR 50,000", "reason_code": "explicit"},
+            ]
+        })
+        return env.items, True, "openai/gpt-oss-20b", None, None
+
+    monkeypatch.setenv("LLM_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_telugu_rom")
+    monkeypatch.setattr("app.analyzer.extract_with_groq", fake_groq)
+    mocked = analyze_request(AnalyzeRequest(request_text=msg, use_llm=True))
+    assert mocked.verification.provider == "groq"
+    # Fabricated translation "INR 50,000" must be downgraded to assumption
+    assert any(it.status == "assumption" and it.quote is None and it.quote_flag == "quote not verified" for it in mocked.review_items)
+    assert any(it.field == "features" and it.status == "unclear" and it.quote and it.quote.lower() in msg.lower() for it in mocked.review_items)
+
+
+def test_stage6_mixed_telugu_native_script_basic_and_mocked_ai(monkeypatch):
+    import app.llm_adapter as la
+
+    msg = "మాకు 5-page website కావాలి త్వరగా. Budget $800, login బహుశా తర్వాత."
+    basic = analyze_request(AnalyzeRequest(request_text=msg, use_llm=False))
+    assert basic.language_notice.confidence == "low"
+    for it in basic.review_items:
+        if it.quote:
+            assert it.quote.lower() in msg.lower()
+    assert any(it.field == "budget" and it.status == "confirmed" and it.normalized_unit == "USD" for it in basic.review_items)
+
+    def fake_groq(req_text, rep_text=None, replies_list=None, deadline_monotonic=None):
+        env = la.LLMExtractionEnvelope.model_validate({
+            "items": [
+                {"category": "feature", "field": "features", "status": "unclear", "quote": "login బహుశా తర్వాత", "reason_code": "hedged"},
+                {"category": "date", "field": "deadline", "status": "confirmed", "quote": "by Friday", "reason_code": "explicit"},
+            ]
+        })
+        return env.items, True, "openai/gpt-oss-20b", None, None
+
+    monkeypatch.setenv("LLM_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_telugu_nat")
+    monkeypatch.setattr("app.analyzer.extract_with_groq", fake_groq)
+    mocked = analyze_request(AnalyzeRequest(request_text=msg, use_llm=True))
+    assert any(it.field == "features" and it.status == "unclear" and it.quote and it.quote.lower() in msg.lower() for it in mocked.review_items)
+    assert any(it.field == "deadline" and it.status == "assumption" and it.quote is None for it in mocked.review_items)
+
+
+def test_stage6_mixed_hindi_romanised_basic_and_mocked_ai(monkeypatch):
+    import app.llm_adapter as la
+
+    msg = "5-page website chahiye jaldi, contact form aur shayad blog. Budget 50k."
+    basic = analyze_request(AnalyzeRequest(request_text=msg, use_llm=False))
+    assert basic.language_notice.confidence == "low"
+    for it in basic.review_items:
+        if it.quote:
+            assert it.quote.lower() in msg.lower()
+    assert any(it.field == "deadline" and it.status == "unclear" and it.quote and "jaldi" in it.quote.lower() for it in basic.review_items)
+    bud = next(it for it in basic.review_items if it.field == "budget")
+    assert bud.normalized_unit is None  # 50k never assumed INR
+
+    def fake_groq(req_text, rep_text=None, replies_list=None, deadline_monotonic=None):
+        env = la.LLMExtractionEnvelope.model_validate({
+            "items": [
+                {"category": "feature", "field": "features", "status": "unclear", "quote": "shayad blog", "reason_code": "hedged"},
+                {"category": "responsibility", "field": "content_owner", "status": "confirmed", "quote": "client will provide text", "reason_code": "explicit"},
+            ]
+        })
+        return env.items, True, "openai/gpt-oss-20b", None, None
+
+    monkeypatch.setenv("LLM_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_hindi_rom")
+    monkeypatch.setattr("app.analyzer.extract_with_groq", fake_groq)
+    mocked = analyze_request(AnalyzeRequest(request_text=msg, use_llm=True))
+    assert any(it.field == "features" and it.status == "unclear" and it.quote and it.quote.lower() in msg.lower() for it in mocked.review_items)
+    assert any(it.field == "content_owner" and it.status == "assumption" and it.quote is None for it in mocked.review_items)
+
+
+def test_stage6_mixed_hindi_native_script_basic_and_mocked_ai(monkeypatch):
+    import app.llm_adapter as la
+
+    msg = "हमें 5-page website चाहिए जल्दी. Budget ₹25,000, payment integration शायद बाद में."
+    basic = analyze_request(AnalyzeRequest(request_text=msg, use_llm=False))
+    assert basic.language_notice.confidence == "low"
+    for it in basic.review_items:
+        if it.quote:
+            assert it.quote.lower() in msg.lower()
+    bud = next(it for it in basic.review_items if it.field == "budget")
+    assert bud.normalized_unit == "INR" and bud.normalized_value == 25000.0
+
+    def fake_groq(req_text, rep_text=None, replies_list=None, deadline_monotonic=None):
+        env = la.LLMExtractionEnvelope.model_validate({
+            "items": [
+                {"category": "feature", "field": "integrations", "status": "unclear", "quote": "payment integration शायद बाद में", "reason_code": "hedged"},
+                {"category": "date", "field": "deadline", "status": "confirmed", "quote": "launch next Monday", "reason_code": "explicit"},
+            ]
+        })
+        return env.items, True, "openai/gpt-oss-20b", None, None
+
+    monkeypatch.setenv("LLM_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_hindi_nat")
+    monkeypatch.setattr("app.analyzer.extract_with_groq", fake_groq)
+    mocked = analyze_request(AnalyzeRequest(request_text=msg, use_llm=True))
+    assert any(it.status == "unclear" and it.quote == "payment integration शायद बाद में" for it in mocked.review_items)
+    assert any(it.field == "deadline" and it.status == "assumption" and it.quote is None for it in mocked.review_items)
+
+
+def test_stage6_basic_mode_extracts_all_six_rule_categories():
+    msg = (
+        "Build a modern 5-page React website with contact form, budget $1,500, "
+        "launch by 20 December, and 2 rounds of revisions included."
+    )
+    res = analyze_request(AnalyzeRequest(request_text=msg, use_llm=False))
+    assert res.verification.provider == "basic"
+    fields_status = {(it.field, it.status) for it in res.review_items}
+    assert ("budget", "confirmed") in fields_status
+    assert ("deadline", "confirmed") in fields_status
+    assert ("pages_or_scope", "confirmed") in fields_status
+    assert ("platform_or_stack", "confirmed") in fields_status
+    assert ("revisions", "confirmed") in fields_status
+    assert ("visual_style", "unclear") in fields_status  # "modern"
+
+
+def test_stage6_readiness_six_sample_comparison_no_double_counting():
+    samples = [
+        "Need a 5-page React website for our dental clinic with a contact form and booking system. We will send all text and photos by 20 December. Budget is $1,500. 2 rounds of revisions included. Style guide: https://example.com. Done when deployed on our own domain.",
+        "Need a 5-page business website with a contact form and booking system. We will send all text and photos by 20 December. 2 rounds of revisions included. Deploy on our domain.",
+        "Build a modern website quickly",
+        "Build a single-page React website with 5 pages, dark mode, and contact form. No login needed. Wait—user accounts are required. Need it ASAP.",
+        "Need a 5-page business website with a contact form. We will send all text and photos by 20 December. Budget is $1,500.",
+        "Need a 5-page business website with a contact form. We will send all text and photos by 20 December. Budget is $1,500.",
+    ]
+    scores = [analyze_request(AnalyzeRequest(request_text=s, use_llm=False)).readiness.score for s in samples]
+    assert scores[0] >= 80
+    assert scores[2] < 50
+    assert scores[0] > scores[1] > scores[2]
+    # Verify existing formula weights sum to exactly 100 without double-counting core fields
+    from app.lexicon import CORE_FIELDS_ORDER, FIELD_META
+
+    assert len(CORE_FIELDS_ORDER) == 9
+    assert sum(FIELD_META[f].weight for f in CORE_FIELDS_ORDER) == 100
+
+
+def test_stage6_unrelated_statements_never_produce_conflicts():
+    msg = (
+        "For the website: 5 pages, budget $1,500, launch by 20 December. "
+        "For the mobile app: 8 screens, budget $3,000, launch by 15 January."
+    )
+    res = analyze_request(AnalyzeRequest(request_text=msg, use_llm=False))
+    assert res.conflicts == []
+
+
+

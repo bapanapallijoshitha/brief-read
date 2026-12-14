@@ -496,6 +496,11 @@ export default function App() {
   const editedReviewMapRef = useRef<Map<string, ReviewItem>>(new Map());
   const lastAnalyzedSignatureRef = useRef("");
   const toastTimerRef = useRef<number | null>(null);
+  const lastExportMsRef = useRef(0);
+  const lastApprovalMsRef = useRef(0);
+  const importBusyRef = useRef(false);
+  const scopeCheckBusyRef = useRef(false);
+  const analysisInFlightRef = useRef<{ sig: string; startedAt: number } | null>(null);
 
   const inputSectionRef = useRef<HTMLElement | null>(null);
   const requestTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -684,6 +689,9 @@ export default function App() {
   }
 
   function handleExportAllProjectsJson() {
+    const now = Date.now();
+    if (now - lastExportMsRef.current < 500) return;
+    lastExportMsRef.current = now;
     const bundle = buildProjectsExportBundle(projects);
     const json = JSON.stringify(bundle, null, 2);
     const blob = new Blob([json], { type: "application/json;charset=utf-8" });
@@ -703,22 +711,30 @@ export default function App() {
     validated: ValidatedImportBundle,
     resolution: ImportDuplicateResolution
   ) {
-    const { merged, importedCount, skippedCount } = mergeImportedProjects(
-      projects,
-      validated.bundle.projects,
-      resolution
-    );
-    setProjects(merged);
-    const saveRes = safeStorageSetItem(WORKSPACES_KEY, JSON.stringify(merged));
-    if (!saveRes.ok && saveRes.error) setStorageWarning(saveRes.error);
-    setPendingImport(null);
-    setImportError(null);
-    if (importedCount === 0 && skippedCount > 0) {
-      showToast(`Skipped ${skippedCount} duplicate project(s)`);
-    } else if (skippedCount > 0) {
-      showToast(`Imported ${importedCount} project(s), skipped ${skippedCount} duplicate(s)`);
-    } else {
-      showToast(`Imported ${importedCount} project(s)`);
+    if (importBusyRef.current) return;
+    importBusyRef.current = true;
+    try {
+      const { merged, importedCount, skippedCount } = mergeImportedProjects(
+        projects,
+        validated.bundle.projects,
+        resolution
+      );
+      setProjects(merged);
+      const saveRes = safeStorageSetItem(WORKSPACES_KEY, JSON.stringify(merged));
+      if (!saveRes.ok && saveRes.error) setStorageWarning(saveRes.error);
+      setPendingImport(null);
+      setImportError(null);
+      if (importedCount === 0 && skippedCount > 0) {
+        showToast(`Skipped ${skippedCount} duplicate project(s)`);
+      } else if (skippedCount > 0) {
+        showToast(`Imported ${importedCount} project(s), skipped ${skippedCount} duplicate(s)`);
+      } else {
+        showToast(`Imported ${importedCount} project(s)`);
+      }
+    } finally {
+      window.setTimeout(() => {
+        importBusyRef.current = false;
+      }, 300);
     }
   }
 
@@ -855,11 +871,20 @@ export default function App() {
       return null;
     }
 
+    const sig = JSON.stringify({ req, activeReplies });
+    if (
+      analysisInFlightRef.current &&
+      analysisInFlightRef.current.sig === sig &&
+      Date.now() - analysisInFlightRef.current.startedAt < 1000
+    ) {
+      return null;
+    }
+    analysisInFlightRef.current = { sig, startedAt: Date.now() };
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
     const myReqId = ++requestIdRef.current;
-    lastAnalyzedSignatureRef.current = JSON.stringify({ req, activeReplies });
+    lastAnalyzedSignatureRef.current = sig;
 
     setErrorInfo(null);
     setRateCountdown(0);
@@ -888,8 +913,12 @@ export default function App() {
         },
         controller.signal
       );
-      if (requestIdRef.current !== myReqId || controller.signal.aborted) return null;
+      if (requestIdRef.current !== myReqId || controller.signal.aborted) {
+        analysisInFlightRef.current = null;
+        return null;
+      }
 
+      analysisInFlightRef.current = null;
       setLoading(false);
       setHasCompletedFirstAnalysis(true);
       safeStorageSetItem(LEGEND_SEEN_KEY, "1");
@@ -999,6 +1028,7 @@ export default function App() {
       }
       return finalResponse;
     } catch (err) {
+      analysisInFlightRef.current = null;
       if (
         requestIdRef.current !== myReqId ||
         controller.signal.aborted ||
@@ -1439,6 +1469,9 @@ export default function App() {
 
   function handleRecordApprovalDecision(status: ApprovalStatus, reviewerName: string, note: string) {
     if (!effectiveBrief.length) return;
+    const now = Date.now();
+    if (now - lastApprovalMsRef.current < 500) return;
+    lastApprovalMsRef.current = now;
     const nextVersionNum = approvalHistory.length + 1;
     const versionTag = `v${nextVersionNum}`;
     const decidedAt = new Date().toISOString();
@@ -1482,11 +1515,13 @@ export default function App() {
   }
 
   async function handleRunScopeCheck() {
+    if (scopeCheckBusyRef.current) return;
     const trimmed = laterMessageText.trim();
     if (!trimmed) {
       setScopeCheckError("Paste a follow-up client message first.");
       return;
     }
+    scopeCheckBusyRef.current = true;
     const baseline = lockedBrief ? lockedBrief.brief : effectiveBrief;
     const baselineVer = lockedBrief ? lockedBrief.version : "current-draft";
     setScopeCheckLoading(true);
@@ -1524,6 +1559,7 @@ export default function App() {
       setScopeCheckError(msg);
       showToast(msg);
     } finally {
+      scopeCheckBusyRef.current = false;
       setScopeCheckLoading(false);
     }
   }
@@ -1534,9 +1570,12 @@ export default function App() {
     decision: ScopeItemDecision
   ) {
     const nowIso = new Date().toISOString();
+    let changed = false;
     setScopeChanges((prev) =>
       prev.map((entry) => {
         if (entry.id !== historyEntryId) return entry;
+        if (entry.itemDecisions?.[itemId]?.decision === decision) return entry;
+        changed = true;
         const target = entry.response.items.find((it) => it.id === itemId);
         const nextDecisions = {
           ...(entry.itemDecisions ?? {}),
@@ -1559,7 +1598,7 @@ export default function App() {
         };
       })
     );
-    showToast(`Scope change marked ${decision}`);
+    if (changed) showToast(`Scope change marked ${decision}`);
   }
 
   function handleExportMarkdown() {

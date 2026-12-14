@@ -1,111 +1,128 @@
-# BriefReady — Architecture, Disclosures, Testing & Roadmap
+# BriefReady — Disclosures, Round 3 Evidence, Demo Script & Final Checklist
 
-Prepared for Round 2 (The Build) and Round 3 (The Finish) — Team **HackAgnt**.
-
----
-
-## 1. Participant & Contribution Statement
-
-- **Team Name:** HackAgnt
-- **Team Size:** 1 (Solo)
-- **Participant Full Name:** Bapanapalli Lakshmi Narasimha Joshitha
-- **College / Organisation:** Vignans foundation for science,technology and research
-- **Contribution:** 100% — problem research, 30-request hand-labelled set + 10 unseen test requests, FastAPI backend (normalizer, rule engine, Gemini adapter, quote verifier, conflict detector, reply-to-update diffing, readiness scoring), React + Vite TypeScript frontend, accessibility & dark-mode styling, automated pytest & fuzz suite, CI workflow, and documentation.
+Prepared for Round 3 (The Finish) — Team **HackAgnt** (Solo: Bapanapalli Lakshmi Narasimha Joshitha, Vignans Foundation for Science, Technology and Research).
 
 ---
 
-## 2. Technology, API, Model & Library Disclosures
+## 1. Timeline Honesty (Before Round 3 vs Built During Round 3)
 
-- **Backend (`backend/requirements.txt`):**
-  - **Python** (tested on Python 3.14.6; `render.yaml` / `Dockerfile` use `3.12`; CI uses `3.12`)
-  - **FastAPI** (`>=0.115.0`) & **Uvicorn** (`>=0.32.0`) — HTTP API, OpenAPI validation, security response headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `CSP`), CORS, proxy-aware rate limiting (`TRUST_PROXY`), `/health`, and SPA static serving
-  - **Pydantic** (`>=2.9.0`) — strict typed request/response and local LLM JSON schema validation
-  - **httpx** (`>=0.27.0`) — lightweight HTTP client used for Groq Chat Completions (`https://api.groq.com/openai/v1/chat/completions`) and API tests
-  - **google-genai** (`>=2.30.1`) — official Google GenAI Python SDK (`Interactions` API + `models.generate_content` fallback)
-  - **python-dotenv** (`>=1.0.1`) & **pytest** (`>=8.3.0`) — configuration and automated test suite
+No git history was altered or rewritten. Every commit hash and timestamp below comes verbatim from `git log`:
 
-### Frontend (`frontend/package.json`)
-- **React** (`^19.0.0`) & **React DOM** (`^19.0.0`)
-- **TypeScript** (`^5.6.3`) & **Vite** (`^6.0.0`)
-- **@rollup/wasm-node** (`"rollup": "npm:@rollup/wasm-node@4.70.0"`) — cross-platform WebAssembly Rollup build compatible with Windows and Linux CI
-- **lucide-react** (`^0.468.0`) — open-source SVG icons paired with text labels
+### Built Before Round 3 (Round 1 & Round 2)
+- `d031876` (`2026-12-07 13:18:19 +0530`) — Initial BriefReady intake platform with quote verifier, reply diff, scope check, spam detection, and 30/10/4/20 datasets.
+- `38c8330` & `5085c8e` (`2026-12-07 22:12–22:31 +0530`) — Traceability dashboard, risk report, questions 2.0, approval workflow, multi-project workspaces.
+- `fe1a665` (`2026-12-08 13:17:17 +0530`) — Single-service Docker and Render free-tier deployment serving React SPA + FastAPI.
+- `7c19bdf`, `96c9f2c`, `8eb1a7f`, `cfd8675` (`2026-12-08 13:49–18:34 +0530`) — Gemini Interactions + `generate_content` fallback hardening and safe error sanitization.
+- `cc92d04`, `8047248`, `b45de75` (`2026-12-08 19:00–19:58 +0530`) — Groq primary + Gemini secondary + Basic fallback integration, INFO telemetry, security headers, accessibility, and Round 2 docs.
 
-### External AI Providers, Timeout Budgets & Fallback Behaviour
-- **Three-Tier Priority Chain (`Groq -> Gemini -> Basic`):**
-  1. **Primary (`groq`):** Groq Chat Completions (`GROQ_MODEL=openai/gpt-oss-20b`, `12.0s` timeout, `reasoning_effort: "low"`, strict `json_schema` with `additionalProperties: false` and automatic `json_object` fallback on HTTP `400`, validated locally with `LLMExtractionEnvelope`). Verified succeeding live on Render (`fallback_used=False`, `HTTP 200`).
-  2. **Secondary (`gemini`):** Triggered only on eligible Groq failures (when `GEMINI_API_KEY` is configured). Uses `GEMINI_MODEL=gemini-3.6-flash` and verified accessible `GEMINI_FALLBACK_MODEL=gemini-3.8-flash` (with `models.get` preflight check, `15.0s` Interactions timeout, `>= 10s` `generate_content` server deadline floor, and `45.0s` total cross-provider budget).
-  3. **Final Fallback (`basic`):** Deterministic rule engine runs offline or when both AI providers fail/lack keys. Always labels outputs clearly as `Basic mode (non-AI)` and never reports failed AI attempts as AI success.
-- **Disable / Offline Switch:** `LLM_ENABLED=false` disables all model calls for deterministic offline runs and tests.
-- **Error Classification, Cooldowns & Retry Resilience:**
-  - Classifies `401`/`403` (`auth`), `429` daily quota (`quota_exhausted`, 900s per-model cooldown, zero retries), `429` burst rate limits (`rate_limited`, 45s cooldown), `503` (`service_unavailable`, controlled exponential backoff `1.0s`/`2.0s`), `timeout`, `400` (`invalid_request`), `404` (`model_unavailable`, 1800s cooldown), and `bad_json`.
-  - Never retries exhausted quotas or invalid API keys repeatedly. Strips PII (`redact_pii_for_llm`) before external AI calls and redacts keys/tokens (`gsk_...`, `AIza...`, `Bearer`, `x-goog-api-key`, `?key=`) from logs and traces.
-- **Quote Verification, Self-Corrections, Reply Resolution, Scope Check & Question Ranking:**
-  - `quote_verifier.py` matches model quotes against a single message (`request` or `reply_1`–`reply_3`, never crossing message boundaries) after Unicode NFKC, case, collapsed whitespace, curly/straight quote, and dash normalization, mapping back to exact original character spans. Model output is schema-restricted to enum `reason_code` values (`prompt_version = "v3"`); model prose never enters briefs, checklists, questions, or explanations.
-  - `preprocessor.py` preserves exact character offsets across email quotes (`>` / `On ... wrote:`), forwarded headers, signatures/disclaimers, and WhatsApp exports while tagging speaker turns.
-  - Self-correction cues (`wait`, `actually`, `sorry`, `i mean`, `scratch that`, etc.) mark earlier same-field items `superseded` (`superseded_by`), keeping them visible in review while excluding them from the brief, checklist, score, and conflict list. Conflicting items display as `needs_check` until resolved.
-  - Reply updates (`reply_1`–`reply_3`) resolve earlier vague items (`resolved_by_reply`) and supersede older values cleanly without lowering readiness when clarified, displaying origin tags, a diff table, follow-up message templates, and inline `"Add the client's answer"` inputs.
-  - Scope-change guard (`POST /api/v1/scope-check` with `/api/scope-check` alias) classifies later messages against locked brief items (`in_scope`, `new_item`, `changes_existing`, `unclear`) with deterministic templates.
-  - Default question view ranks conflicts and red-flag questions first (`high` impact, never `low`) using project-type templates (`app`, `website`, `logo`, `content`) with default top-5 cap (`Show N more`), optional browser-only `Client name` & `Your name`, and `Formal email`, `Short chat message`, and `Numbered list` formats.
-  - User-edited review items submitted to `/api/recompute` are accepted as intentional human overrides. Emails and phone numbers are masked (`redact_pii_for_llm`) before any text is sent to Gemini.
-- **Privacy Notice:** Only the email/phone-masked request/reply text is sent when AI extraction is enabled (`GROQ_API_KEY` or `GEMINI_API_KEY` configured). Users are advised via an on-screen notice not to paste confidential client data.
-
-### AI Assistance Disclosure
-- AI coding assistance (Gemini 3.1 / Antigravity) was used inside the workspace to accelerate refactoring, UI redesign, and test authoring; every algorithm, template, verification rule, and test output was inspected and run locally.
-- Earlier Round 1 plan editing used Claude as disclosed in the Round 1 plan.
+### Built & Verified During Round 3
+- `c5f4726` (`2026-12-12 00:52:54 +0530`) — Evidence verification, `Assumption` status (`quote not verified`), strict fuzzy matching, currency/date normalisation, stable IDs.
+- `2aa33e3` (`2026-12-12 00:53:48 +0530`) — Lowered total cross-provider AI time limit to `20.0s` before Basic fallback.
+- `8759f67` (`2026-12-12 01:08:46 +0530`) — Scope change reply modes (`Adds to the original` vs `Replaces the full scope`), Pending/Approved/Rejected decisions, brief updates.
+- `c55e142` (`2026-12-12 01:14:33 +0530`) — Collapsible Medium/Low risks (`aria-expanded`), side-by-side conflicts, 4-state revision policy, Readiness recalculation.
+- `f5a9605` (`2026-12-12 01:29:42 +0530`) — Schema-versioned JSON export/import, storage safety (`QuotaExceededError`), Markdown export.
+- `806fde9` (`2026-12-13 22:10:47 +0530`) — Bad-JSON retry + Gemini fallback within 20s, ignoring model `verified` flag, clean normalizer.
+- `40faa23` (`2026-12-13 22:17:58 +0530`) — Strict High-first question ordering across screen, Copy all, and Markdown export.
+- `4855aa8` (`2026-12-13 22:19:54 +0530`) — Browser verification cleanup and scope change management verification.
+- `35ba041` (`2026-12-14 20:17:15 +0530`) — Stage 4: Print-to-PDF hiding of toasts/buttons, verified-only quotes in Markdown, browser storage quota check.
+- `993fe74` (`2026-12-14 22:18:30 +0530`) — Stage 5: `Analyse -> Clarify -> Track changes` stepper, 6 one-click samples, Esc/fallback/error toasts, system `@media (prefers-color-scheme: dark)` + Light/Dark override, mobile sample visibility.
+- Stage 6 commit (this commit) — Double-click guards, 12 browser reliability checks (`cdp_verify_stage6_reliability.py`), mixed-language Telugu & Hindi tests (romanised & native, Basic & mocked AI), full Round 3 documentation & fresh-clone verification.
 
 ---
 
-## 3. Automated Testing & Benchmark Results
+## 2. Round 3 Improvements: Promise, Implementation, Evidence
 
-All tests live in `backend/tests/test_briefready.py`, `backend/tests/data/requests_30.json` (30 hand-labelled requests), `backend/tests/data/unseen_10.json` (10 unseen requests), `backend/tests/data/corrections_set.json` (4 self-correction requests), and `backend/tests/data/followup_20.json` (20 follow-up & Round 1 alignment cases). Full per-field precision, recall, confusion tables, and Round 1 plan targets are generated into [`docs/TEST_RESULTS.md`](TEST_RESULTS.md) by `scripts/benchmark.py`.
-
-Latest offline measured run (`pytest -c backend/pytest.ini backend/tests`, no API key, mocked external AI calls):
-- **Total test cases:** **48 / 48 passed**
-- **Untraceable Confirmed/Unclear items across all datasets (64 requests):** **0**
-- **Combined Vague / Missing recall across all 4 datasets:** **118 / 120 (98.3%)** (plan target: >= 90%)
-- **30-request set (`requests_30.json`):** **184 / 187 (98.4%)** label accuracy, **74 / 76 (97.4%)** vague/missing recall
-- **Unseen 10-request set (`unseen_10.json`):** **58 / 60 (96.7%)** label accuracy, **25 / 25 (100.0%)** vague/missing recall
-- **Self-corrections set (`corrections_set.json`):** **11 / 11 (100.0%)** label accuracy, **3 / 3 (100.0%)** superseded recall
-- **Follow-up & plan alignment set (`followup_20.json`):** **71 / 71 (100.0%)** label accuracy, **17 / 17 (100.0%)** vague/missing recall, **6 / 6 (100.0%)** superseded recall
-- **OpenAPI / TypeScript contract test, property-based Unicode verifier tests, Requirement Traceability / Risk Report / Questions 2.0 / Weighted Quality Score / `removed_requirement` impact tests, scope-check 6-scenario suite (`/api/v1/scope-check`), failure-injection tests, request ID + metrics logging, and Playwright + axe verification** across all 9 tabs (`Questions`, `Review`, `Traceability`, `Brief`, `Risk`, `Approval`, `Versions`, `Scope`, `Checklist`), Dashboard project isolation, themes (`light`, `dark`, `forced-colors`), and viewports (`320–1600px`) all pass offline.
+| Improvement | Where It Appears in the App | Automated Tests (pytest & frontend unit) | Browser Check (CDP) | Live Result |
+| :--- | :--- | :--- | :--- | :--- |
+| **Improvement 1 — Smart Requirement Intelligence:** extracts and verifies client requirements using original message quotes; helps users distinguish confirmed details from assumptions and missing information | `Review` tab (`Assumption`, `Confirmed`, `Unclear`, `Missing` chips + `quote not verified` + Normalized badges), `Traceability` tab (`REQ-001`…), `Brief` tab (`To be confirmed` for unverified/missing), header provider badge (`Groq` / `Gemini` / `Basic mode: lower accuracy`) | `test_stage1_bad_json_retries_once_then_falls_back_to_gemini_within_20s_and_ignores_verified`, `test_stage2_unverified_quote_becomes_assumption_and_hides_fake_quote`, `test_stage2_fuzzy_match_never_marks_confirmed_end_to_end`, `test_stage2_normalized_currency_and_date_attached_to_items_and_brief`, `test_stage2_stable_requirement_ids_across_edits_and_replies`, `test_stage6_basic_mode_extracts_all_six_rule_categories` | `cdp_verify_stage0.py` (`hasFakeQuoteInDom: false`, `assumptionBadgeCount: 2`), `cdp_verify_stage5.py`, `cdp_verify_stage6_reliability.py` (`date not resolved`) | Verified on live `/health` + single-service CSP build; full live incognito walkthrough run in Stage 6.7 |
+| **Improvement 2 — Intelligent Risk and Clarification Engine:** detects vague requirements, contradictions and project risks, then generates prioritised client questions; helps freelancers clarify expectations before starting work | `Risk` tab (High/Critical visible, Medium/Low collapsed with `aria-expanded`, revision policy badge, one-line `"Why it matters"`, ready-to-send question), `Review` tab (side-by-side `Statement A` / `Statement B` conflicts), `Questions` tab (High-first ordering, `"Copy message preview"` / `"Copy all"`), `Project Readiness` card with disclaimer & breakdown | `test_stage2_risks_conflicts_revision_policy_and_readiness`, `test_stage2_questions_strictly_high_priority_first_even_with_correction`, `test_stage6_readiness_six_sample_comparison_no_double_counting`, `test_stage6_unrelated_statements_never_produce_conflicts`, `stage6_copy_all_questions_and_markdown_keep_high_priority_first` | `cdp_verify_stage2.py` (collapsed Medium/Low toggles, side-by-side conflicts, readiness disclaimer), `cdp_verify_stage5.py` (mobile conflict stacking at `360px`) | Verified on built single-service app; live incognito walkthrough run in Stage 6.7 |
+| **Improvement 3 — Scope Change Management:** tracks changes in client replies, highlights modified requirements and supports approval decisions; helps users avoid misunderstandings and unexpected scope increases | `Scope` tab (Baseline badge, `"Adds to the original"` vs `"Replaces the full scope"` radio, `Added`/`Modified`/`Removed`/`Unchanged`/`Unclear change` badges, struck-through old + highlighted new values, `"estimate"` impact notes, `Pending`/`Approved`/`Rejected` buttons, `"Copy approval request"`, Complete Change History), `Brief` tab (updated by Approved only) | `test_stage1_scope_change_incremental_replace_modified_removed_estimates`, `test_stage1_approval_decisions_schema_and_risk_severity_counts`, `approved_scope_change_updates_brief_while_rejected_does_not`, `readiness_recalculates_after_approved_scope_change_and_keeps_questions_high_first`, `stage6_approval_request_message_includes_estimate_label` | `cdp_verify_stage1.py` (Approve 1, Reject 1, reload persistence, Brief update), `cdp_verify_stage3.py`, `cdp_verify_stage5.py` (`Scope-creep reply`, `No-change reply`), `cdp_verify_stage6_reliability.py` | Verified on built single-service app; live incognito walkthrough run in Stage 6.7 |
 
 ---
 
-## 4. Privacy, Security & Input Limits
+## 3. Round 2 Problems and Round 3 Fixes
 
-- **Length Limits & Enforcement:** `MAX_REQUEST_LENGTH = 15,000` characters and `MAX_REPLY_LENGTH = 10,000` characters are defined once in `backend/app/schemas.py`, enforced at the FastAPI/Pydantic boundary (`HTTP 422`), re-checked in `backend/app/normalizer.py`, exposed via `GET /health`, and mirrored on `<textarea maxLength={...}>` in the React frontend.
-- **Privacy by design:** No server-side database or request logging; pasted texts never appear in backend logs (only non-content metrics such as latency, model, and discarded-item counts are logged). Drafts live only in browser `localStorage` with a one-click **Clear all** control.
-- **Security controls:** `GROQ_API_KEY` and `GEMINI_API_KEY` stay strictly on the backend; HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `CSP`) enforced via FastAPI middleware; proxy-aware sliding-window per-IP rate limiting (60 req/min); explicit CORS allowlist; pasted text renders exclusively as React text nodes (never raw HTML); structured INFO/WARNING/ERROR logs correlate by `request_id` while masking secrets and omitting client text.
-- **Accessibility:** Semantic landmarks (`header`, `main`, `footer`), skip-to-workspace link, accessible `role="tablist"` with keyboard arrow navigation and border-bottom `::after` active indicator (Forced Colors safe), status badges combining icons + uppercase text labels (never color alone), `:focus-visible` outlines, `min-block-size >= 36px` touch targets, `role="status"` clipboard announcements, `prefers-reduced-motion` support, 360px mobile support, and light/dark `color-scheme` theming with manual Auto/Light/Dark override.
-
----
-
-## 5. User Survey & Usability Sessions (To Be Completed)
-
-- **Freelancer Survey (target 15–30 responses):** *To be completed* — real response count and findings will be recorded here once field collection finishes. No placeholder or fabricated figures are reported.
-- **Usability Sessions (target 3–5 testers):** *To be completed* — real session observations and fixes will be recorded here after conducting live walkthroughs.
+| Round 2 Problem | Round 3 Fix | Evidence |
+| :--- | :--- | :--- |
+| Unverified quotes silently dropped without telling the user | Unverified quotes are now converted to `status="assumption"` with `quote=None`, `quote_verified=False`, and `quote_flag="quote not verified"`, never shown in highlights or Brief | `analyzer.py` lines 483–512; `test_stage2_unverified_quote_becomes_assumption_and_hides_fake_quote`; `cdp_verify_stage0.py` |
+| Scope approval status fixed to `"pending"` | Per-item `Pending` / `Approved` / `Rejected` buttons persisted in `localStorage` with timestamps & decision log; `Approved` updates working Brief & Readiness | `App.tsx` (`handleUpdateScopeItemDecision`), `WorkspacePanels.tsx`; `cdp_verify_stage1.py`; `run_unit_tests.mjs` |
+| No `Assumption` status | Added `"assumption"` to `ItemStatus`, `DisplayStatus`, `StatusBadge`, Review filter chips, Traceability metrics, and Readiness (`0.2` weight factor) | `schemas.py`, `ui/index.tsx`, `output_builder.py`, `cdp_verify_stage0.py` |
+| No JSON backup or restore | Added schema-versioned (`schema_version: 1`) JSON export (secrets stripped) & pre-validated JSON import (`5 MB` limit, Keep both / Skip duplicate modal) | `storage.ts`, `ProjectDashboard.tsx`, `run_unit_tests.mjs`, `cdp_verify_stage3.py` |
+| Medium / Low risks always expanded | High/Critical risks visible by default; Medium & Low collapsed by default behind `aria-expanded` toggle buttons; Low uses non-critical styling | `WorkspacePanels.tsx` (`RiskAssessmentPanel`), `cdp_verify_stage2.py` |
+| Conflict quotes not side by side | Added `.conflict-quotes-grid` displaying `Statement A` and `Statement B` in 2 columns on desktop and stacked 1 column on `<=720px` mobile | `App.tsx`, `styles.css`, `cdp_verify_stage2.py`, `cdp_verify_stage5.py` |
+| No mixed-language tests | Added 4 dedicated pytest suites covering English mixed with romanised & native-script Telugu and Hindi in both Basic mode and mocked AI | `test_stage6_mixed_telugu_romanised_basic_and_mocked_ai`, `test_stage6_mixed_telugu_native_script_basic_and_mocked_ai`, `test_stage6_mixed_hindi_romanised_basic_and_mocked_ai`, `test_stage6_mixed_hindi_native_script_basic_and_mocked_ai` |
 
 ---
 
-## 6. Known Limitations & Future Roadmap
+## 4. Changes From the Original Round 3 Plan
 
-### Known Limitations
-1. **Language coverage:** Patterns and vague-term lexicons are calibrated primarily for English requests (plus common Hindi/Telugu/Hinglish urgency and negation cues); other non-English inputs receive a low-confidence warning.
-2. **Free-tier backend cold start:** On free-tier hosting (Render), idle sleep can add 30–60s to the very first request.
-3. **Rule-based nuance without LLM:** In offline/rules-only mode, highly idiomatic phrasing outside the rule patterns and lexicon may fall back to `Missing` until edited by the user or extracted via Gemini.
-4. **Word `.docx` export:** Intentionally deferred; Markdown (`.md`), plain text Copy, and Print-to-PDF exports are shipped.
+| Original Plan | What Changed | Reason |
+| :--- | :--- | :--- |
+| Radix UI + state-management refactor | **Skipped** | Existing accessible custom UI components (`components/ui/index.tsx`) and React state + `localStorage` already satisfied keyboard navigation, ARIA roles, and reload persistence without adding bundle bloat or refactor risk. |
+| Shareable client links & voice input | **Dropped** | Share links require server DB storage/auth (breaking BriefReady's zero-DB privacy design); voice input adds browser permission & transcription failure modes outside text intake reliability. |
+| Alternative 7-category quality rubric as main score | **Kept existing 9-field Readiness Score** | 6-sample comparison (below and in `TEST_RESULTS.md`) proved the alternative rubric double-counts `project_type` and `features` across categories and penalizes simple briefs for optional stack/integration fields. |
+| 4-step bar (`Paste -> Review -> Send questions -> Add reply`) | **Mapped to 3-step bar (`Analyse -> Clarify -> Track changes`)** | Cleaner alignment with the three core workflow phases while preserving click-to-focus/scroll navigation. |
+| Generated server/binary PDF export | **Print-to-PDF (`@media print`) + Markdown (`.md`)** | `@media print` renders a dedicated clean brief/checklist/questions sheet while hiding toasts and buttons, avoiding heavy PDF generation dependencies. |
+| Resolve relative dates automatically | **Show `"date not resolved"` unless `reference_date` supplied** | Guessing today's date in stateless API calls or ambiguous client messages risks wrong deadline commitments (`normalizer.py`). |
+| Assume currency on bare numbers (e.g., `50k` -> `INR`) | **Never assume currency (`50,000 (currency unspecified)`)** | Bare `50k` could mean USD, INR, EUR, or GBP depending on client locale; currency must be explicitly stated. |
 
-### Upgraded Platform Capabilities
-1. **Requirement Traceability System:** Enclosing sentence extraction, verified quote link, verification status, user review status, final decision rationale, and click-to-highlight jump (`backend/app/intelligence.py`, `TraceabilityPanel`).
-2. **Intelligent Risk & Priority Detection Engine:** Evaluates 6 delivery/cost/dependency/deadline/scope-creep dimensions into `Critical`, `High`, `Medium`, and `Low` risks with 4 structured explanations (`backend/app/intelligence.py`, `RiskAssessmentPanel`).
-3. **Smart Question Generator 2.0 & 7-Parameter Quality Rubric:** Groups questions across 5 decision categories with `potential_impact` and computes a weighted 100-point rubric (`20 + 15 + 15 + 15 + 15 + 10 + 10 = 100`) purely from evidence-backed requirements (`backend/app/intelligence.py`, `backend/app/output_builder.py`).
-4. **Client Approval, Version Comparison, Change Impact Analysis & Multi-Project Workspaces:** Real recorded client sign-off workflow (`v1, v2...`), `removed_requirement` + optional cost/timeline estimate impact analysis (`backend/app/scope_checker.py`), and strictly isolated project cards in `ProjectDashboard.tsx`.
+---
 
-### Open-Source Licenses & Attribution
-- Backend: FastAPI, Pydantic, Uvicorn (MIT/BSD); `google-genai` (Apache-2.0); `pytest`, `httpx` (MIT/BSD).
-- Frontend: React, Vite, TypeScript (MIT); `lucide-react` (ISC).
+## 5. Before / After Summary (Round 1/2 vs Round 3)
 
-### Future Roadmap
-1. Client-facing answer link where clients answer only the open ranked questions directly.
-2. Expanded multi-language intake (beyond current Hindi/Telugu/Hinglish cue coverage).
-3. Optional workspace templates and team proposal/task tool exports.
+| Area | Round 1 / Round 2 | Round 3 (Current) |
+| :--- | :--- | :--- |
+| **Unverified AI quotes** | Silently dropped | Shown as `Assumption` with `"quote not verified"`, quote withheld from Brief & DOM |
+| **Fuzzy quote matches** | Basic matching | Strict signature on digits/currency/dates; fuzzy never produces `Confirmed` |
+| **Cross-provider AI budget** | 45s budget | Bounded 20s total budget (`Groq -> Gemini -> Basic`), 1 bad-JSON retry |
+| **Risks & conflicts** | Flat list, inline conflicts | High visible; Medium/Low collapsed (`aria-expanded`); side-by-side conflicts stacking on mobile; 4-state revision policy |
+| **Scope change tracking** | Single mode, pending-only | `"Adds to the original"` vs `"Replaces the full scope"`, `Added`/`Modified`/`Removed`/`Unchanged`, `Pending`/`Approved`/`Rejected` updating Brief & Readiness |
+| **Backup & resilience** | LocalStorage only | Schema-v1 JSON export/import, duplicate handling, QuotaExceeded warning, corrupted storage recovery |
+| **UI & Testing** | 4-step bar, 48 pytest | 3-step (`Analyse`, `Clarify`, `Track changes`), 6 required samples, Esc/fallback toasts, system dark mode, 71 pytest + 12 unit + 6 CDP suites |
+
+---
+
+## 6. Two-to-Three Minute Demo Script (8 Steps)
+
+1. **Open workspace & explain privacy (15s):** Point out the single-line header (`BriefReady`, `Dashboard`, `Basic mode` / AI status badge, `Auto/Light/Dark` theme toggle), the 3-step bar (`Analyse -> Clarify -> Track changes`), and the `"Saved in this browser only"` notice.
+2. **Load `Vague requirements` sample (20s):** Click **Vague requirements**. Show that `"modern"` and `"quickly"` are flagged `Unclear` with exact quotes, while missing scope/budget/deadline stay `To be confirmed`, and Readiness is low (`21/100`).
+3. **Inspect `Contradictory requirements` & Risk collapse (25s):** Click **Contradictory requirements** (via `Samples (6)`). Open **Review** to show side-by-side `Statement A` (`"single-page"`) vs `Statement B` (`"5 pages"`), plus superseded `"No login needed"`. Open **Risk** to show High risks expanded and Medium/Low collapsed cleanly.
+4. **Copy prioritised questions (15s):** Open **Questions** (High-priority conflict & missing scope questions appear first) and click **Copy questions to send** — note the accessible toast and `Clarify` step check.
+5. **Test `Clear requirements` & Lock baseline (20s):** Load **Clear requirements** (`100/100`), inspect normalized budget (`USD 1,500`) and date (`2026-12-20`), open **Brief**, and click **Lock brief as approved**.
+6. **Track Scope Creep & Approve/Reject (30s):** Open **Scope**, run a follow-up message (`"Also add a blog page and change budget to $2,000"` in `"Adds to the original"` mode). Show `Added` and `Modified` (old struck through -> new highlighted) with `"estimate"` impact notes. Approve one change, Reject the other, click **Copy approval request** on a pending item, and show **Brief** updated only by the Approved change.
+7. **Reload & Backup/Restore (20s):** Reload the page to prove persistence, switch to **Dashboard**, click **Export all projects (JSON)**, delete a project with confirmation, and **Import projects (JSON)** back safely.
+8. **Export Markdown & Print-to-PDF (15s):** Open **Brief**, export `.md` (showing provider, readiness, verified quotes, risks, questions, scope history with timestamps and estimates), and preview Print-to-PDF (controls and toasts hidden).
+
+---
+
+## 7. Known Limitations
+
+1. **Language coverage:** Deterministic extraction patterns target English first (with specific cue rules and mixed-language handling for romanised and native-script Telugu and Hindi); other languages receive a low-confidence notice and rely on user editing or verified AI extraction.
+2. **Free-tier cold start:** On Render's free tier (`briefready-jmpz.onrender.com`), an idle service may take 20–60s to wake on the first HTTP request.
+3. **Browser-only persistence:** All projects, baselines, and approval histories live in browser `localStorage` with no server database or cross-device sync; clearing browser site data removes unsaved projects unless exported as JSON.
+4. **Basic mode nuance:** Without AI keys, unusual idiomatic phrasing outside deterministic patterns stays `Missing` or `Unclear` until manually edited.
+5. **Moderated human usability sessions:** Automated accessibility, viewport, and CDP journey checks pass, while live moderated sessions with 3–5 human participants (`docs/UX_TEST_SCRIPT.md`) remain pending.
+
+---
+
+## 8. Final Testing Checklist
+
+| Check | Status | Notes / Evidence |
+| :--- | :--- | :--- |
+| Backend pytest suite (`71/71`) | **PASS** | `backend/.venv/Scripts/python.exe -m pytest backend/tests -v` |
+| Frontend unit tests (`12/12`) | **PASS** | `node tests/frontend/run_unit_tests.mjs` |
+| TypeScript & Vite production build | **PASS** | `npm.cmd run build --prefix frontend` |
+| Browser Stage 0–5 CDP suites (`stage0`, `stage1`, `stage2`, `stage3`, `stage5`) | **PASS** | Single-service FastAPI + `frontend/dist` with CSP active |
+| Browser Stage 6 reliability CDP suite (`12/12`) | **PASS** | `tests/browser/cdp_verify_stage6_reliability.py` |
+| Secret scan (repo, Round 3 commits, built JS bundle, `.env` ignored) | **PASS** | Zero leaked credentials |
+| Fresh-clone README verification | **PASS** | Verified in Stage 6.8 |
+| Render live deployment health & workflow check (`https://briefready-jmpz.onrender.com/`) | **PASS / Pending post-push recheck** | Pre-push `/health` HTTP 200; post-push deploy & live incognito workflow checked in 6.6 / 6.7 |
+| Live moderated human usability sessions (3–5 participants) | **NOT VERIFIED** | Protocol ready in `docs/UX_TEST_SCRIPT.md` |
+
+---
+
+## 9. Disclosures (AI Assistance & Open-Source Licenses)
+
+- **Backend:** FastAPI, Pydantic, Uvicorn (MIT/BSD); `httpx` (BSD); `google-genai` (Apache-2.0); `python-dotenv`, `pytest` (BSD/MIT).
+- **Frontend:** React, React DOM, Vite, TypeScript (MIT); `lucide-react` (ISC).
+- **AI Coding Assistance:** Workspace coding assistance (Antigravity / Gemini) was used during implementation, verification, and documentation; every rule, test, and output was executed and inspected locally.

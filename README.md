@@ -1,78 +1,140 @@
 # BriefReady
 
-**Evidence-backed client-request analyzer and honest project brief builder for freelancers and small teams.**
+**Evidence-backed client-request analyzer, risk assessor, and scope-change tracker for freelancers and small teams.**
 
 - **Live Deployment:** https://briefready-jmpz.onrender.com/
 - **GitHub Repository:** https://github.com/bapanapallijoshitha/brief-read
 
 ## Overview
 
-BriefReady transforms unstructured client messages and follow-up replies into quote-verified briefs, prioritized clarification questions, risk assessments, checklists, and scope-change impact reports without guessing missing details.
+BriefReady transforms unstructured client messages and follow-up replies into quote-verified briefs, prioritized clarification questions, risk reports, checklists, and tracked scope-change decisions without inventing missing details.
 
-## Problem & Solution
+Every **Confirmed** or **Unclear** item is verified in Python code against an exact single-message quote span (`backend/app/quote_verifier.py`). Model-supplied `verified` flags are ignored. Unverified model items are downgraded to **Assumption** (`quote not verified`) and withheld from the brief; unstated details remain **Missing** / **To be confirmed**.
 
-- **Problem:** Messy client inquiries hide vague terms (*"modern"*, *"cheap"*), missing deadlines/budgets, contradictions, and unbounded scope (*"unlimited revisions"*). Generic AI assistants silently hallucinate assumptions, leading teams to under-quote and absorb unpaid rework.
-- **Solution:** Every **Confirmed** or **Unclear** item is verified in code against an exact single-message client quote span (`quote_verifier.py`); unstated items remain strictly **To be confirmed**, while AI extraction adds nuance under deterministic guardrails.
+## Prerequisites
 
-## Key Features
+- **Python** 3.12+ (tested locally on Python 3.14.6; Docker image uses `python:3.12-slim`)
+- **Node.js** 20+ and **npm**
+- Optional for browser CDP tests: **Google Chrome** / **Chromium** (`CHROME_PATH` if not in default install path)
 
-- **Traceable Evidence & Quote Highlighting:** Clickable side-by-side quote spans, self-correction tracking (`superseded_by`), contradiction alerts (`needs_check`), and payment/phishing scam detection.
-- **Requirement Intelligence (`REQ-001`…):** Deliverable mapping, verification states, duplicate/vague warnings, and a 6-metric Traceability Dashboard.
-- **Risk & Clarification Engine:** Severity cards (`Critical`–`Low`) and 5-category client questions (`Formal email`, `Short chat`, `Numbered list`) + 7-factor Readiness Score (`0–100`).
-- **Draft Brief, Checklist & Approvals:** Editable brief fields (`edited by you` recompute), 3-group checklist, client approval lock, reply diffing (up to 3 replies), and `POST /api/v1/scope-check` guard.
-- **Multi-Project Workspaces:** Browser `localStorage` isolation, Light/Dark/Auto themes, Markdown export, and Print-to-PDF.
+## Quick Start (Fresh Clone)
 
-## Tech Stack & Architecture
+### 1. Clone and install dependencies
 
-- **Frontend:** React 19, TypeScript, Vite 6, `lucide-react` | **Backend:** Python 3.12, FastAPI, Pydantic v2, Uvicorn, `httpx`, `google-genai`
-- **Hosting:** Single Docker Web Service on Render Free Tier serving built SPA assets and `/api/*` on `0.0.0.0:$PORT`.
+```bash
+git clone https://github.com/bapanapallijoshitha/brief-read.git
+cd brief-read
 
-```text
-Browser SPA ──(same-origin fetch)──▶ FastAPI (/app/backend)
-                                        ├── Normalizer & Preprocessor (PII masking for AI)
-                                        ├── Deterministic Rule Engine (1–20 ms offline baseline)
-                                        ├── AI Chain: Groq ─▶ Gemini ─▶ Basic Fallback
-                                        ├── Quote Verifier (0 unverified claims allowed)
-                                        └── Conflict, Intelligence, Risk & Scope Builders
+# Backend virtual environment
+python -m venv backend/.venv
+# Windows PowerShell:
+backend\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
+# macOS / Linux:
+# backend/.venv/bin/python -m pip install -r backend/requirements.txt
+
+# Frontend dependencies
+npm ci --prefix frontend
 ```
 
-## AI Provider Workflow
+### 2. Environment variables (`.env.example`)
 
-1. **Primary — Groq (`openai/gpt-oss-20b`):** Fast structured JSON Schema extraction via Groq Chat Completions (`reasoning_effort: "low"`, automatic `json_object` fallback on schema 400s, `12.0s` timeout).
-2. **Secondary — Google Gemini (`gemini-3.6-flash` + `gemini-3.8-flash` fallback):** Triggered on eligible Groq failures with `models.get` accessibility verification, controlled exponential backoff, and a `>= 10s` `generate_content` deadline floor.
-3. **Final Fallback — Basic Mode:** Deterministic rule engine runs automatically when keys are omitted or both providers fail (`provider: "basic"`, `fallback_used: true`), never blocking the user or misreporting failures as AI success.
+BriefReady works out of the box in **Basic mode** with **no API keys**. To enable optional AI extraction (Groq primary, Gemini secondary):
 
-## Installation & Environment Variables
-
-```powershell
-# Start FastAPI (:8000) and Vite (:5173) together locally
-backend\.venv\Scripts\python.exe dev.py
+```bash
+# Copy backend/.env.example to backend/.env and add keys if desired (never commit .env)
+cp backend/.env.example backend/.env
 ```
 
-Manual setup: copy `backend/.env.example` to `backend/.env`, install `backend/requirements.txt` and `frontend/package-lock.json` (`npm ci`), build frontend (`npm run build --prefix frontend`), and run `uvicorn app.main:app --app-dir backend --port 8000`.
+`backend/.env.example` variables (no secrets committed):
 
 | Variable | Purpose | Default / Notes |
 | :--- | :--- | :--- |
-| `GROQ_API_KEY` | Secret key for primary Groq extraction | Optional; omitted -> skips Groq |
+| `GROQ_API_KEY` | Primary AI provider key | Optional; omitted -> skips Groq |
 | `GROQ_MODEL` | Groq model identifier | `openai/gpt-oss-20b` |
-| `GEMINI_API_KEY` | Secret key for secondary Gemini fallback | Optional; omitted -> skips Gemini |
-| `GEMINI_MODEL` / `GEMINI_FALLBACK_MODEL` | Gemini primary/fallback models | `gemini-3.6-flash` / `gemini-3.8-flash` |
-| `LLM_ENABLED` | Toggle AI extraction globally | `true` (`false` forces Basic mode) |
-| `TRUST_PROXY` / `ALLOWED_ORIGINS` | Proxy IP rate-limit & CORS origins | `false` locally / `true` in `render.yaml` |
+| `GEMINI_API_KEY` | Secondary AI fallback key | Optional; omitted -> skips Gemini |
+| `GEMINI_MODEL` | Primary Gemini model | `gemini-3.6-flash` |
+| `GEMINI_FALLBACK_MODEL` | Secondary Gemini model | `gemini-3.8-flash` |
+| `LLM_ENABLED` | Global AI toggle | `true` (`false` forces Basic mode) |
+| `TRUST_PROXY` | Use `X-Forwarded-For` for rate limits | `false` locally / `true` in `render.yaml` |
+| `ALLOWED_ORIGINS` | CORS origin allowlist | `http://localhost:5173,http://127.0.0.1:5173` |
 
-## API Endpoints & Testing
+`frontend/.env.example`: optional `VITE_API_BASE_URL` (leave empty for same-origin Vite proxy or single-service deploy).
 
-- **Endpoints:** `GET /health`, `POST /api/analyze`, `POST /api/recompute`, `POST /api/v1/scope-check` (`/api/scope-check`), `GET /robots.txt`, and single SPA catch-all route.
-- **Tests:** `pytest -c backend/pytest.ini backend/tests` (**48 passed** offline with mocked AI), `npm run build --prefix frontend` (`tsc -b && vite build`), `python scripts/benchmark.py` (**0** untraceable items, **98.3%** vague/missing recall across `64` requests), and `node scripts/pw_smoke.mjs`.
+### 3. Run locally (backend + frontend)
 
-## Screenshots
+**Option A — Single launcher (dev mode):**
+```bash
+backend/.venv/Scripts/python.exe dev.py
+# Or on macOS/Linux: backend/.venv/bin/python dev.py
+```
 
-| Desktop Light (`1366px`) | Mobile Light (`375px`) |
-| :---: | :---: |
-| ![Desktop Workspace](docs/ux/after-1366-light.png) | ![Mobile Workspace](docs/ux/after-375-light.png) |
+**Option B — Run backend and frontend separately:**
+```bash
+# Terminal 1: FastAPI backend (:8000)
+backend/.venv/Scripts/python.exe -m uvicorn app.main:app --app-dir backend --port 8000 --reload
 
-## Team, Limitations & Future Improvements
+# Terminal 2: Vite frontend (:5173)
+npm run dev --prefix frontend
+```
 
-- **Team HackAgnt (Solo):** Bapanapalli Lakshmi Narasimha Joshitha — Vignans Foundation for Science, Technology and Research.
-- **Limitations:** Rule lexicons target English (plus common Hinglish/Telugu cues); drafts persist per browser (`localStorage`) without multi-user cloud storage; Render Free tier spins down on idle (~20–60s wake).
-- **Future Scope:** Cloud workspace sync, shareable client clarification links, `.docx` export, and expanded language packs. Further documentation lives in [docs/](docs/).
+**Option C — Single-service production preview (FastAPI serving built SPA):**
+```bash
+npm run build --prefix frontend
+backend/.venv/Scripts/python.exe -m uvicorn app.main:app --app-dir backend --port 8000
+```
+
+## Basic Mode Without Keys
+
+When `GROQ_API_KEY` and `GEMINI_API_KEY` are unset, `LLM_ENABLED=false`, *"Do not send to AI"* is checked, or both external AI providers fail/time out within the 20-second cross-provider budget, BriefReady runs in **Basic mode** using deterministic rules (`backend/app/rule_engine.py`, `backend/app/lexicon.py`) and displays the **"Basic mode: lower accuracy"** badge. Every feature—extraction, risk detection, clarification questions, scope change checks, approvals, JSON backup, Markdown export, and Print-to-PDF—works without any API keys.
+
+## Running Tests & Build
+
+```bash
+# Backend pytest suite (71 tests, offline + mocked Groq/Gemini)
+backend/.venv/Scripts/python.exe -m pytest backend/tests -v
+
+# Frontend unit tests (12 tests covering storage, export/import, approvals, Markdown, samples)
+node tests/frontend/run_unit_tests.mjs
+
+# TypeScript check & production Vite bundle
+npm run build --prefix frontend
+
+# Single-service headless Chrome CDP verification suites (after frontend build)
+backend/.venv/Scripts/python.exe tests/browser/cdp_verify_stage0.py
+backend/.venv/Scripts/python.exe tests/browser/cdp_verify_stage1.py
+backend/.venv/Scripts/python.exe tests/browser/cdp_verify_stage2.py
+backend/.venv/Scripts/python.exe tests/browser/cdp_verify_stage3.py
+backend/.venv/Scripts/python.exe tests/browser/cdp_verify_stage5.py
+backend/.venv/Scripts/python.exe tests/browser/cdp_verify_stage6_reliability.py
+
+# Deterministic 64-request benchmark
+backend/.venv/Scripts/python.exe scripts/benchmark.py
+```
+
+## Deploy on Render
+
+BriefReady deploys as a single Docker Web Service configured in `render.yaml` and `Dockerfile`:
+1. Stage 1 builds `frontend/dist` (`npm ci && npm run build`).
+2. Stage 2 installs `backend/requirements.txt`, copies `backend/` and `frontend/dist` into `/app/static`, and runs `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}`.
+3. Configure `GROQ_API_KEY`, `GEMINI_API_KEY`, and `ALLOWED_ORIGINS` as secret environment variables in Render (`sync: false`). Health check endpoint: `/health`.
+
+## Multilingual Limits
+
+- Extraction rules and vague-term lexicons are calibrated primarily for **English** requests.
+- Mixed-language English + **Telugu** or **Hindi** (both romanised, e.g., `kavali`, `twaraga`, `vaddu`, `chahiye`, `jaldi`, `nahi`, `shayad`, and native Telugu/Devanagari script) keeps exact verbatim quotes, never silently translates client wording, emits a low-confidence language notice, and marks uncertain meanings as **Unclear** or **Assumption** instead of inventing confirmed requirements.
+- Rich multi-clause non-English sentences without AI extraction may leave fields as **Missing** for manual review.
+
+## Storage & Privacy Note
+
+- **No server database:** BriefReady stores zero client requests or briefs on the server (`"storage": "none"` on `/health`).
+- **Browser-only persistence:** Projects, baselines, replies, scope history, and approvals are stored only in browser `localStorage`. Export JSON backups regularly from the Dashboard.
+- **PII & secret protection:** Email addresses and phone numbers are masked (`redact_pii_for_llm`) before any external AI call. Client text is never echoed in 422 validation errors or backend logs, and pasted HTML/script tags render strictly as plain text.
+
+## Documentation Index
+
+- [docs/FEATURES.md](docs/FEATURES.md) — Complete verified feature inventory
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System architecture, provider chain, quote verification, scope diff, security
+- [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) — Measured test matrix, benchmark metrics, 6-sample readiness comparison
+- [docs/ROADMAP.md](docs/ROADMAP.md) — Product roadmap & deliberately dropped items
+- [docs/DISCLOSURE_AND_SUBMISSION.md](docs/DISCLOSURE_AND_SUBMISSION.md) — Timeline honesty, Round 2->3 fixes, plan changes, demo script, limitations
+- [docs/UX_TEST_SCRIPT.md](docs/UX_TEST_SCRIPT.md) — Usability test script & heuristic review

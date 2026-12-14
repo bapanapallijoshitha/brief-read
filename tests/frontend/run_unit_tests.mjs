@@ -474,4 +474,71 @@ runTest("readiness_recalculates_after_approved_scope_change_and_keeps_questions_
   assert.ok(md.indexOf("**[HIGH]** How many pages?") < md.indexOf("**[LOW]** How many revisions?"));
 });
 
+runTest("stage6_corrupted_storage_does_not_crash_export_import", () => {
+  const brokenStore = {
+    getItem() {
+      return "{corrupted-json-not-valid";
+    },
+    setItem() {
+      throw new Error("SecurityError: storage disabled");
+    },
+    removeItem() {},
+  };
+  const health = storageMod.checkStorageHealth(brokenStore);
+  assert.equal(health.available, false);
+  const raw = storageMod.safeStorageGetItem("briefready-workspaces-v1", brokenStore);
+  assert.equal(raw, "{corrupted-json-not-valid");
+  const parsed = storageMod.validateAndParseProjectsImport(raw, []);
+  assert.equal(parsed.ok, false);
+});
+
+runTest("stage6_copy_all_questions_and_markdown_keep_high_priority_first", () => {
+  const proj = makeSampleProject();
+  const snap = {
+    ...proj.analysis,
+    questions: [
+      { id: "q-1", rank: 1, priority: "high", field: "pages_or_scope", question: "How many pages?" },
+      { id: "q-2", rank: 2, priority: "medium", field: "budget", question: "What is the budget?" },
+      { id: "q-3", rank: 3, priority: "low", field: "revisions", question: "How many revision rounds?" },
+    ],
+    question_template_parts: {
+      formal_email: { intro: "Hi,\n\n", outro: "\n\nBest,", item_separator: ". ", empty_text: "None" },
+      short_chat: { intro: "Quick:\n\n", outro: "", item_separator: ") ", empty_text: "None" },
+      numbered_list: { intro: "Questions:\n\n", outro: "", item_separator: ". ", empty_text: "None" },
+    },
+  };
+  const txt = apiMod.formatQuestionsAsText(snap, "numbered_list", snap.questions, true);
+  assert.ok(txt.indexOf("How many pages?") < txt.indexOf("What is the budget?"));
+  assert.ok(txt.indexOf("What is the budget?") < txt.indexOf("How many revision rounds?"));
+});
+
+runTest("stage6_approval_request_message_includes_estimate_label", () => {
+  const msg = apiMod.buildApprovalRequestMessage({
+    id: "scp-1",
+    field: "features",
+    field_label: "Features",
+    classification: "new_item",
+    change_category: "new_requirement",
+    change_label: "Added",
+    quote: "add a blog",
+    suggested_response: "Add blog?",
+  });
+  assert.match(msg, /add a blog/);
+  assert.match(msg, /\(estimate\)/i);
+});
+
+runTest("stage6_six_sample_presets_match_required_labels", () => {
+  const labels = apiMod.SAMPLE_PRESETS.map((p) => p.label);
+  assert.deepEqual(labels, [
+    "Clear requirements",
+    "Missing budget",
+    "Vague requirements",
+    "Contradictory requirements",
+    "Scope-creep reply",
+    "No-change reply",
+  ]);
+  assert.ok(apiMod.SAMPLE_PRESETS[4].scopeReply);
+  assert.ok(apiMod.SAMPLE_PRESETS[5].scopeReply);
+});
+
 console.log(`\nALL FRONTEND UNIT TESTS PASSED: ${passed}/${passed}`);
