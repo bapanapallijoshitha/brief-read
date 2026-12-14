@@ -142,7 +142,7 @@ def main():
 
                 cdp_eval(ws, 4, """(() => {
                   const btns = [...document.querySelectorAll('button')];
-                  const analyze = btns.find(b => /Analyse|Analyze/i.test(b.textContent || '') && !b.disabled);
+                  const analyze = btns.find(b => /Analyse message|Analyze message/i.test(b.textContent || '') && !b.disabled);
                   if (analyze) analyze.click();
                   return analyze ? analyze.textContent.trim() : null;
                 })()""")

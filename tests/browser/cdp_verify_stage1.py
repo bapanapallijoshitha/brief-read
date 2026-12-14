@@ -104,7 +104,7 @@ def main():
                   const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
                   setter.call(ta, 'Build a 5-page website with contact form, budget $1,500, launch in 2 weeks.');
                   ta.dispatchEvent(new Event('input', { bubbles: true }));
-                  const analyze = [...document.querySelectorAll('button')].find(b => /Analyse|Analyze/i.test(b.textContent || '') && !b.disabled);
+                  const analyze = [...document.querySelectorAll('button')].find(b => /Analyse message|Analyze message/i.test(b.textContent || '') && !b.disabled);
                   if (analyze) analyze.click();
                   return true;
                 })()""")

@@ -309,6 +309,15 @@ export function Toast({
   onUndo?: () => void;
   onDismiss: () => void;
 }) {
+  useEffect(() => {
+    if (!message) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onDismiss();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [message, onDismiss]);
+
   if (!message) return null;
   return (
     <div className="ui-toast no-print" role="status" aria-live="polite">

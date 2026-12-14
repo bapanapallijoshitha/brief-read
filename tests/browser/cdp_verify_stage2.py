@@ -100,7 +100,7 @@ def main():
                 cdp_eval(ws, 2, """(() => {
                   const skip = [...document.querySelectorAll('button')].find(b => /Skip tour/i.test(b.textContent || ''));
                   if (skip) skip.click();
-                  const card = [...document.querySelectorAll('button')].find(b => /Conflict and correction/i.test(b.textContent || ''));
+                  const card = [...document.querySelectorAll('button')].find(b => /Contradictory requirements/i.test(b.textContent || ''));
                   card.click();
                   return true;
                 })()""")

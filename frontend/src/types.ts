@@ -403,6 +403,7 @@ export interface SamplePreset {
   description?: string;
   request: string;
   reply?: string;
+  scopeReply?: string;
 }
 
 export type ScopeClassification = "in_scope" | "new_item" | "changes_existing" | "unclear";

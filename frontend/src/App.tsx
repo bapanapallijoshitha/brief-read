@@ -447,7 +447,6 @@ export default function App() {
   const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
   const [flashedItemId, setFlashedItemId] = useState<string | null>(null);
   const [editingReviewId, setEditingReviewId] = useState<string | null>(null);
-  const [hasOpenedReview, setHasOpenedReview] = useState(false);
   const [hasCopiedQuestions, setHasCopiedQuestions] = useState(false);
   const [hasAddedReply, setHasAddedReply] = useState(false);
 
@@ -726,19 +725,24 @@ export default function App() {
   async function handleImportJsonFile(file: File) {
     setImportError(null);
     if (file.size > MAX_IMPORT_FILE_BYTES) {
-      setImportError("Import rejected: file exceeds the 5 MB size limit.");
+      const msg = "Import rejected: file exceeds the 5 MB size limit.";
+      setImportError(msg);
+      showToast(msg);
       return;
     }
     let rawText = "";
     try {
       rawText = await file.text();
     } catch {
-      setImportError("Could not read the selected JSON file.");
+      const msg = "Could not read the selected JSON file.";
+      setImportError(msg);
+      showToast(msg);
       return;
     }
     const validation = validateAndParseProjectsImport(rawText, projects);
     if (!validation.ok) {
       setImportError(validation.error);
+      showToast(validation.error);
       return;
     }
     if (validation.duplicateIds.length > 0 || validation.duplicateNames.length > 0) {
@@ -833,7 +837,8 @@ export default function App() {
     reps?: string[];
     isReplyUpdate?: boolean;
     forceRebuildOutputs?: boolean;
-  }) {
+    initialTab?: TabId;
+  }): Promise<AnalyzeResponse | null> {
     const req = (options?.req ?? requestText).trim();
     const activeReplies = (options?.reps ?? replies)
       .map((r) => r.trim())
@@ -846,7 +851,8 @@ export default function App() {
         body: "Paste a short email, chat, or choose one of the sample messages below.",
         code: "ERR_EMPTY_INPUT",
       });
-      return;
+      showToast("Add a client message first");
+      return null;
     }
 
     abortControllerRef.current?.abort();
@@ -862,7 +868,7 @@ export default function App() {
     setRefiningWithAi(false);
     setDismissedConflictIds(new Set());
 
-    const prevForDiff = options?.isReplyUpdate ? analysis : null;
+    const prevForDiff = options?.isReplyUpdate ? (analysis ?? null) : null;
     if (options?.isReplyUpdate && analysis) {
       setPreviousAnalysis(analysis);
     } else if (activeReplies.length === 0) {
@@ -882,7 +888,7 @@ export default function App() {
         },
         controller.signal
       );
-      if (requestIdRef.current !== myReqId || controller.signal.aborted) return;
+      if (requestIdRef.current !== myReqId || controller.signal.aborted) return null;
 
       setLoading(false);
       setHasCompletedFirstAnalysis(true);
@@ -903,12 +909,14 @@ export default function App() {
       );
 
       if (wasFirst && !options?.isReplyUpdate) {
-        setActiveTab(fastResult.questions.length > 0 ? "questions" : "review");
+        const nextTab = options?.initialTab ?? (fastResult.questions.length > 0 ? "questions" : "review");
+        setActiveTab(nextTab);
         if (window.innerWidth < 960) {
-          setMobileSegment(fastResult.questions.length > 0 ? "questions" : "review");
+          setMobileSegment(nextTab);
         }
       }
 
+      let finalResponse: AnalyzeResponse = fastResult;
       if (shouldTryLlm) {
         setRefiningWithAi(true);
         try {
@@ -923,6 +931,7 @@ export default function App() {
           );
           if (requestIdRef.current === myReqId && !controller.signal.aborted) {
             if (hybridResult.verification.llm_succeeded && hybridResult.verification.analysis_mode === "hybrid") {
+              finalResponse = hybridResult;
               const fastMap = new Map(
                 fastResult.review_items.map((it) => [`${it.field}::${it.quote || ""}`, it.status])
               );
@@ -937,14 +946,17 @@ export default function App() {
                 hybridResult.readiness.score,
                 hybridResult.brief
               );
-              if (changedCount > 0) {
+              if (hybridResult.verification.provider === "gemini" && hybridResult.verification.fallback_used) {
+                showToast("Groq unavailable; switched to Gemini");
+              } else if (changedCount > 0) {
                 setAiRefinedNotice(`AI refined ${changedCount} item${changedCount === 1 ? "" : "s"}`);
               }
             } else {
-              syncOutputsFromAnalysis(
-                { ...fastResult, verification: hybridResult.verification },
-                false
-              );
+              finalResponse = { ...fastResult, verification: hybridResult.verification };
+              syncOutputsFromAnalysis(finalResponse, false);
+              if (hybridResult.verification.fallback_used) {
+                showToast("AI unavailable; switched to Basic mode (lower accuracy)");
+              }
             }
           }
         } catch (stage2Err) {
@@ -965,9 +977,8 @@ export default function App() {
                   : errKind === "validation"
                     ? "invalid_request"
                     : "other";
-            syncOutputsFromAnalysis(
-              {
-                ...fastResult,
+            finalResponse = {
+              ...fastResult,
               verification: {
                 ...fastResult.verification,
                 llm_attempted: true,
@@ -978,26 +989,29 @@ export default function App() {
                 fallback_code: mappedCode,
                 fallback_reason: formatAiFallbackNotice(mappedCode),
               },
-              },
-              false
-            );
+            };
+            syncOutputsFromAnalysis(finalResponse, false);
+            showToast("AI unavailable; switched to Basic mode (lower accuracy)");
           }
         } finally {
           if (requestIdRef.current === myReqId) setRefiningWithAi(false);
         }
       }
+      return finalResponse;
     } catch (err) {
       if (
         requestIdRef.current !== myReqId ||
         controller.signal.aborted ||
         (err instanceof Error && "kind" in err && (err as { kind?: string }).kind === "aborted")
       ) {
-        return;
+        return null;
       }
       setLoading(false);
       const parsedErr = formatErrorGuidance(err);
       setErrorInfo(parsedErr);
+      showToast(`${parsedErr.title}: ${parsedErr.body}`);
       if (parsedErr.retryAfterSec) setRateCountdown(parsedErr.retryAfterSec);
+      return null;
     }
   }
 
@@ -1218,7 +1232,6 @@ export default function App() {
   }
 
   function handleJumpToReviewCard(itemId: string) {
-    setHasOpenedReview(true);
     setActiveItemId(itemId);
     setActiveTab("review");
     setReviewFilter(itemId.startsWith("rf-") || itemId.startsWith("sp-") ? "red_flags" : "all");
@@ -1259,7 +1272,6 @@ export default function App() {
     setAnalysis(null);
     setPreviousAnalysis(null);
     setHasCompletedFirstAnalysis(false);
-    setHasOpenedReview(false);
     setHasCopiedQuestions(false);
     setHasAddedReply(false);
     setEditingBriefField(null);
@@ -1297,28 +1309,97 @@ export default function App() {
     });
   }
 
-  function handleLoadPreset(presetId: string) {
+  async function handleLoadPreset(presetId: string) {
     const preset = SAMPLE_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
     editedReviewMapRef.current.clear();
     setVersions([]);
-    setHasOpenedReview(false);
     setHasCopiedQuestions(false);
     setHasAddedReply(false);
     setEditingBriefField(null);
-    const hasReply = preset.id === "request-plus-reply" && Boolean(preset.reply);
-    const nextReps = hasReply && preset.reply ? [preset.reply] : [""];
+    setApprovalStatus("draft");
+    setApprovalHistory([]);
+    setLockedBrief(null);
+    setScopeChanges([]);
+    setScopeCheckResult(null);
+    setScopeCheckError(null);
+    setScopeReplyMode("incremental");
+    setLaterMessageText(preset.scopeReply || "");
     setRequestText(preset.request);
-    setReplies(nextReps);
+    setReplies([""]);
     setBriefEdited(false);
     setChecklistEdited(false);
     setQuestionsEdited(false);
-    void runAnalysis({
+
+    const res = await runAnalysis({
       req: preset.request,
-      reps: hasReply && preset.reply ? [preset.reply] : [],
+      reps: [],
       isReplyUpdate: false,
       forceRebuildOutputs: true,
+      initialTab: preset.scopeReply ? "scope" : undefined,
     });
+    if (!res || !preset.scopeReply) return;
+
+    const decidedAt = new Date().toISOString();
+    const snapshot = res.brief.map((b) => ({ ...b, quotes: [...b.quotes] }));
+    const lockRec: ApprovalRecord = {
+      id: `appr-${Date.now()}`,
+      version: "v1",
+      status: "approved",
+      actedAt: decidedAt,
+      reviewerName: clientName.trim() || "Client",
+      note: "Sample baseline locked automatically",
+      readinessScore: res.readiness.score,
+      briefSnapshot: snapshot,
+    };
+    const stamped: ApprovedBriefLock = {
+      version: "v1",
+      lockedAt: decidedAt,
+      brief: snapshot,
+    };
+    setApprovalStatus("approved");
+    setApprovalHistory([lockRec]);
+    setLockedBrief(stamped);
+    recordBriefVersion("approved (v1)", res.readiness.score, snapshot);
+
+    setScopeCheckLoading(true);
+    try {
+      const scRes = await scopeCheckApi({
+        confirmed_brief: snapshot,
+        new_message: preset.scopeReply,
+        brief_version: "v1",
+        reply_mode: "incremental",
+        baseline_requirements: res.traceability ?? [],
+        use_llm: false,
+      });
+      setScopeCheckResult(scRes);
+      const initialDecisions: Record<string, { decision: ScopeItemDecision; updatedAt: string }> = {};
+      const nowIso = new Date().toISOString();
+      for (const sc of scRes.items || []) {
+        if (isActionableScopeChange(sc)) {
+          initialDecisions[sc.id] = { decision: "pending", updatedAt: nowIso };
+        }
+      }
+      const historyEntry: ScopeChangeHistoryEntry = {
+        id: `sc-${Date.now()}`,
+        checkedAt: nowIso,
+        message: preset.scopeReply,
+        baselineVersion: "v1",
+        replyMode: "incremental",
+        response: scRes,
+        itemDecisions: initialDecisions,
+        decisionLog: [],
+      };
+      setScopeChanges([historyEntry]);
+      setActiveTab("scope");
+      if (window.innerWidth < 960) setMobileSegment("scope");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not check sample scope reply.";
+      setScopeCheckError(msg);
+      showToast(msg);
+    } finally {
+      setScopeCheckLoading(false);
+    }
   }
 
   async function handleSubmitQuestionAnswer(answerText: string) {
@@ -1439,7 +1520,9 @@ export default function App() {
       };
       setScopeChanges((prev) => [historyEntry, ...prev]);
     } catch (err) {
-      setScopeCheckError(err instanceof Error ? err.message : "Could not check message.");
+      const msg = err instanceof Error ? err.message : "Could not check message.";
+      setScopeCheckError(msg);
+      showToast(msg);
     } finally {
       setScopeCheckLoading(false);
     }
@@ -1678,13 +1761,12 @@ export default function App() {
     return null;
   }, [analysis, aiRefinedNotice, dismissedNoticeKey, llmConfigured]);
 
-  // Step indicator status: tick only after matching user action
+  // 3-step workflow indicator: Analyse -> Clarify -> Track changes
   const step1Done = Boolean(analysis);
-  const step2Done = hasOpenedReview;
-  const step3Done = hasCopiedQuestions;
-  const step4Done = hasAddedReply || Boolean(analysis?.diff_summary);
+  const step2Done = hasCopiedQuestions;
+  const step3Done = hasAddedReply || Boolean(analysis?.diff_summary) || scopeChanges.length > 0;
 
-  const currentStepIdx = !analysis ? 1 : !hasOpenedReview ? 2 : !hasCopiedQuestions ? 3 : 4;
+  const currentStepIdx = !analysis ? 1 : !hasCopiedQuestions ? 2 : 3;
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const activeProjectsCount = projects.filter((p) => !p.archived).length;
@@ -1871,12 +1953,12 @@ export default function App() {
         </main>
       ) : (
         <>
-      {/* Slim 4-Step Non-Blocking Step Bar */}
+      {/* Slim 3-Step Non-Blocking Step Bar */}
       <nav className="step-bar no-print" aria-label="Intake workflow steps">
         {[
           {
             num: 1,
-            label: "Paste",
+            label: "Analyse",
             done: step1Done,
             onClick: () => {
               if (window.innerWidth < 960) setMobileSegment("input");
@@ -1886,19 +1968,8 @@ export default function App() {
           },
           {
             num: 2,
-            label: "Review",
+            label: "Clarify",
             done: step2Done,
-            onClick: () => {
-              setHasOpenedReview(true);
-              setActiveTab("review");
-              if (window.innerWidth < 960) setMobileSegment("review");
-              resultsTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-            },
-          },
-          {
-            num: 3,
-            label: "Send questions",
-            done: step3Done,
             onClick: () => {
               setActiveTab("questions");
               if (window.innerWidth < 960) setMobileSegment("questions");
@@ -1906,13 +1977,19 @@ export default function App() {
             },
           },
           {
-            num: 4,
-            label: "Add reply",
-            done: step4Done,
+            num: 3,
+            label: "Track changes",
+            done: step3Done,
             onClick: () => {
-              if (window.innerWidth < 960) setMobileSegment("input");
-              replyTextareaRef.current?.focus();
-              replyTextareaRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+              if (analysis) {
+                setActiveTab("scope");
+                if (window.innerWidth < 960) setMobileSegment("scope");
+                resultsTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+              } else {
+                if (window.innerWidth < 960) setMobileSegment("input");
+                replyTextareaRef.current?.focus();
+                replyTextareaRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+              }
             },
           },
         ].map((st, idx) => (
@@ -1980,7 +2057,6 @@ export default function App() {
             onClick={() => {
               setMobileSegment(id);
               if (id !== "input") {
-                if (id === "review") setHasOpenedReview(true);
                 setActiveTab(id);
               }
             }}
@@ -1998,14 +2074,57 @@ export default function App() {
           className={`sticky-left-col no-print ${mobileSegment !== "input" ? "mobile-hidden-pane" : ""}`}
         >
           <Card>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", flexWrap: "wrap" }}>
               <label htmlFor={requestInputId} style={{ fontWeight: 700, fontSize: "var(--fs-16)" }}>
                 Paste client request
               </label>
-              <span style={{ fontSize: "var(--fs-12)", color: "var(--text-muted)" }}>
-                {requestText.length.toLocaleString()} / {maxRequestLen.toLocaleString()}
-              </span>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <Popover
+                  align="right"
+                  trigger={<span>Samples (6)</span>}
+                >
+                  <strong>Try a one-click sample</strong>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "4px", marginTop: "6px" }}>
+                    {SAMPLE_PRESETS.map((preset) => (
+                      <Button
+                        key={preset.id}
+                        variant="ghost"
+                        size="sm"
+                        style={{ justifyContent: "flex-start", textAlign: "left" }}
+                        onClick={() => void handleLoadPreset(preset.id)}
+                      >
+                        {preset.label}
+                      </Button>
+                    ))}
+                  </div>
+                </Popover>
+                <span style={{ fontSize: "var(--fs-12)", color: "var(--text-muted)" }}>
+                  {requestText.length.toLocaleString()} / {maxRequestLen.toLocaleString()}
+                </span>
+              </div>
             </div>
+            <p style={{ margin: "4px 0 0", fontSize: "var(--fs-12)", color: "var(--text-secondary)" }}>
+              Turn client messages into verified briefs, risk checks, and tracked scope changes.
+            </p>
+            {!analysis && !requestText.trim() && (
+              <div className="mobile-only-samples" style={{ marginTop: "8px" }}>
+                <div style={{ fontSize: "var(--fs-12)", fontWeight: 700, color: "var(--text-secondary)", marginBottom: "6px" }}>
+                  Try a sample message:
+                </div>
+                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                  {SAMPLE_PRESETS.map((preset) => (
+                    <Button
+                      key={preset.id}
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void handleLoadPreset(preset.id)}
+                    >
+                      {preset.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <textarea
               ref={requestTextareaRef}
@@ -2588,7 +2707,6 @@ export default function App() {
                   activeId={activeTab}
                   onChange={(id) => {
                     const nextTab = id as TabId;
-                    if (nextTab === "review") setHasOpenedReview(true);
                     setActiveTab(nextTab);
                   }}
                   tabs={[

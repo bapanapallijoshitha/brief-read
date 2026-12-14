@@ -19,48 +19,49 @@ const REQUEST_TIMEOUT_MS = 65000;
 
 export const SAMPLE_PRESETS: SamplePreset[] = [
   {
-    id: "worked-example",
-    label: "Vague request",
-    description: "Short message with subjective style words and missing scope.",
+    id: "clear-requirements",
+    label: "Clear requirements",
+    description: "Complete brief with deliverables, timeline, budget, content owner, and style guide.",
+    request:
+      "Need a 5-page React website for our dental clinic with a contact form and booking system. We will send all text and photos by 20 December. Budget is $1,500. 2 rounds of revisions included. Style guide: https://example.com. Done when deployed on our own domain.",
+  },
+  {
+    id: "missing-budget",
+    label: "Missing budget",
+    description: "Clear deliverables and launch date, but no budget or price range stated.",
+    request:
+      "Need a 5-page business website with a contact form and booking system. We will send all text and photos by 20 December. 2 rounds of revisions included. Deploy on our domain.",
+  },
+  {
+    id: "vague-requirements",
+    label: "Vague requirements",
+    description: "Short message with subjective style words, urgency, and missing scope.",
     request: "Build a modern website quickly",
     reply: "5 pages, we will send the text and photos, need it live by 20 December.",
   },
   {
-    id: "conflict-negation",
-    label: "Conflict and correction",
+    id: "contradictory-requirements",
+    label: "Contradictory requirements",
     description: "Page count conflict plus self-corrected login requirement.",
     request:
       "Build a single-page React website with 5 pages, dark mode, and contact form. No login needed. Wait—user accounts are required. Need it ASAP.",
     reply: "Let's stick to 5 pages (Home, About, Services, Pricing, Contact) and include login.",
   },
   {
-    id: "request-plus-reply",
-    label: "Request plus client reply",
-    description: "Multi-step intake where a follow-up reply settles budget and date.",
-    request: "Need a 5-page business website with online ordering, ASAP. Budget is flexible.",
-    reply: "We will send the menu text and photos. Launch by 28 December, budget Rs. 25,000.",
+    id: "scope-creep-reply",
+    label: "Scope-creep reply",
+    description: "Approved baseline followed by a client reply requesting extra pages (Added change).",
+    request:
+      "Need a 5-page business website with a contact form. We will send all text and photos by 20 December. Budget is $1,500.",
+    scopeReply: "Also please add a blog page and FAQ page.",
   },
   {
-    id: "clinic-site",
-    label: "Dental clinic brief",
-    description: "Detailed brief with clear deliverables, date and budget.",
+    id: "no-change-reply",
+    label: "No-change reply",
+    description: "Follow-up reply confirming the agreed scope (all Unchanged, none Removed).",
     request:
-      "Need a 5 pages business website for our dental clinic with a contact form and booking system. We will send all text and photos by 20 December. Budget is $1,500.",
-    reply: "2 rounds of revisions included. Please deploy on our own domain.",
-  },
-  {
-    id: "red-flags",
-    label: "Scope red flags",
-    description: "Unbounded revisions and vague enterprise comparison.",
-    request:
-      "Create a sleek mobile app like Uber for local pet walkers. Should be easy, cheap rate, unlimited revisions until we're happy, and we'll figure out the rest later.",
-  },
-  {
-    id: "spam-scam",
-    label: "Spam / scam inquiry check",
-    description: "Payment check scam and suspicious off-platform Telegram link.",
-    request:
-      "Urgently hiring remote web developer. Contact my manager only on Telegram t.me/fake_recruiter99 and download this zip password: 1234. We will pay by cashier's check and overpay you to send back the difference.",
+      "Need a 5-page business website with a contact form. We will send all text and photos by 20 December. Budget is $1,500.",
+    scopeReply: "Sounds good — let's proceed with the 5-page website and contact form for $1,500.",
   },
 ];
 
