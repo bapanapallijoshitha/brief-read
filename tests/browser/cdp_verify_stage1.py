@@ -196,6 +196,60 @@ def main():
                 assert "approved change" in after_reload["briefTxt"].lower()
                 assert "in 2 weeks" in after_reload["briefTxt"].lower()
                 assert "within 10 days" not in after_reload["briefTxt"].lower()
+
+                # Verify Portfolio left-column reply automatically populates Scope tab (>0 changes, explicit Removed not Unclear)
+                cdp_eval(ws, 160, """(() => {
+                  localStorage.clear();
+                })()""")
+                ws.send(json.dumps({"id": 161, "method": "Page.reload"}))
+                ws.recv()
+                time.sleep(1.5)
+                cdp_eval(ws, 162, """(() => {
+                  const skip = [...document.querySelectorAll('button')].find(b => /Skip tour/i.test(b.textContent || ''));
+                  if (skip) skip.click();
+                  const ta = document.querySelector('textarea');
+                  const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+                  setter.call(ta, 'Build a portfolio website with Home, About, Projects, and Contact pages. Deadline is 20 days. Budget is $1,000. Client provides content and images.');
+                  ta.dispatchEvent(new Event('input', { bubbles: true }));
+                  const btn = [...document.querySelectorAll('button')].find(b => /Analyse message/i.test(b.textContent || ''));
+                  btn.click();
+                })()""")
+                for step in range(30):
+                    time.sleep(0.25)
+                    ready = cdp_eval(ws, 170 + step, "Boolean(document.getElementById('tab-scope'))")
+                    if ready:
+                        break
+                cdp_eval(ws, 205, """(() => {
+                  const repTa = document.querySelector('textarea[aria-label="Client answer Reply 1 of 3"]');
+                  const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+                  setter.call(repTa, 'For the website: Add Blog, add login, change deadline from 20 to 15 days, keep budget at $1,000, we no longer need the Contact page.');
+                  repTa.dispatchEvent(new Event('input', { bubbles: true }));
+                  const upd = [...document.querySelectorAll('button')].find(b => /Update brief from reply/i.test(b.textContent || ''));
+                  upd.click();
+                })()""")
+                port_scope = None
+                for step in range(35):
+                    time.sleep(0.3)
+                    port_scope = cdp_eval(ws, 210 + step, """(() => {
+                      const scopeTab = document.getElementById('tab-scope');
+                      if (!scopeTab) return null;
+                      const tabTxt = scopeTab.innerText || '';
+                      if (/\\b0\\b/.test(tabTxt) && !document.querySelector('table[aria-label="Scope change impact analysis"]')) return null;
+                      scopeTab.click();
+                      const tbl = document.querySelector('table[aria-label="Scope change impact analysis"]');
+                      if (!tbl) return null;
+                      const tblTxt = tbl.innerText || '';
+                      const panelTxt = document.querySelector('[aria-label="Check a later message"]')?.innerText || '';
+                      return { tabTxt, tblTxt, panelTxt };
+                    })()""")
+                    if port_scope and "Contact page" in (port_scope.get("tblTxt") or ""):
+                        break
+                assert port_scope, "Portfolio reply did not populate Scope tab"
+                assert "Added: 2" in port_scope["panelTxt"], port_scope
+                assert "Modified: 1" in port_scope["panelTxt"], port_scope
+                assert "Removed: 1" in port_scope["panelTxt"], port_scope
+                assert "Unclear: 0" in port_scope["panelTxt"], port_scope
+                assert "Blog" in port_scope["tblTxt"] and "15 days" in port_scope["tblTxt"]
                 print("STAGE1_BROWSER_VERIFY_OK")
         finally:
             chrome.terminate()

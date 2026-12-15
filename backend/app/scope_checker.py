@@ -58,6 +58,24 @@ _WEBSITE_FAMILY_CUES = (
 )
 
 
+_EXPLICIT_REMOVAL_CLAUSE_RE = re.compile(
+    r"\b(?:no\s+longer\s+need|remove|drop|delete|omit|cancel|cut|exclude)\b",
+    re.IGNORECASE,
+)
+
+
+def _removal_prefix_window(full_msg: str, span_start: int) -> str:
+    """Slice immediate pre-span clause without crossing punctuation or 'and add/include' transitions."""
+    raw = full_msg[max(0, span_start - 40) : span_start]
+    # Stop at the latest clause/sentence separator or transition to an additive/keep action
+    parts = re.split(
+        r"[.;,\n]|\b(?:and|plus|then|also)\s+(?:add|include|keep|want|need)\b",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    return parts[-1] if parts else raw
+
+
 def _extract_named_page_tokens(text: str) -> List[str]:
     seen: set[str] = set()
     out: List[str] = []
@@ -205,7 +223,7 @@ def _classify_extracted_item(
     existing = confirmed_map.get(item.field)
     meta = FIELD_META[item.field]
     change_reason = _extract_change_reason(full_msg)
-    prefix_window = full_msg[max(0, item.quote_span.start - 40) : item.quote_span.start] if full_msg and item.quote_span else ""
+    prefix_window = _removal_prefix_window(full_msg, item.quote_span.start) if full_msg and item.quote_span else ""
     is_removed = bool(item.negation_detected or _REMOVAL_PREFIX_RE.search(prefix_window))
 
     if item.status in ("unclear", "assumption") or is_removed or item.needs_user_check:
@@ -215,28 +233,42 @@ def _classify_extracted_item(
             rel_hint = f' (currently in brief: "{rel_val}")' if rel_val else ""
             change_cat: ChangeImpactCategory = "removed_requirement" if existing else "unclear_change"
             chg_lbl: ScopeChangeLabel = "Removed" if existing else "Unclear change"
-            prev_req = quote if (rel_val and ("," in rel_val or ";" in rel_val) and quote.lower() not in rel_val.lower() + quote.lower()) else (rel_val or quote)
-            if rel_val and "," in rel_val:
-                # Preserve exact removed item name (e.g. "Contact page") rather than dumping entire page list
-                prev_req = quote
+            # Explicit removals ("We no longer need the Contact page", "remove Contact", "drop X") on pages or explicit cues
+            # are confirmed change actions ("changes_existing"), whereas ambiguous negated feature phrasing keeps "unclear".
+            is_explicit_removal = bool(
+                existing
+                and (
+                    item.field == "pages_or_scope"
+                    or _EXPLICIT_REMOVAL_CLAUSE_RE.search(f"{prefix_window} {quote}")
+                )
+                and not (item.field == "features" and quote.lower().startswith("drop "))
+            )
+            eff_cls: ScopeClassification = "changes_existing" if is_explicit_removal else "unclear"
+            stripped_quote = re.sub(
+                r"^(?:we\s+|i\s+|client\s+)?(?:no\s+longer\s+need|don't\s+need|do\s+not\s+need|don't\s+want|do\s+not\s+want|without|remove|drop|exclude|skip|omit|delete|no|not)\s+(?:the\s+|a\s+|an\s+)?",
+                "",
+                quote,
+                flags=re.IGNORECASE,
+            ).strip(" .,;:-") or quote
+            prev_req = stripped_quote if (rel_val and ("," in rel_val or ";" in rel_val)) else (rel_val or stripped_quote)
             suggested = (
-                f'This asks to exclude or drop "{quote}"{rel_hint}. '
+                f'This asks to exclude or drop "{stripped_quote}"{rel_hint}. '
                 "Please confirm whether to remove it from the agreed scope."
             )
             exact_chg = f'Remove/exclude "{prev_req}"' + (f' (from baseline: "{rel_val}")' if rel_val and rel_val != prev_req else "")
             deliv_impact = f"Removes {meta.label.lower()} item from planned deliverables if approved."
             cost_opt = "Estimated impact (estimate): may reduce effort slightly if work has not started (estimate)."
             time_opt = "Estimated impact (estimate): may free a small amount of schedule buffer once confirmed (estimate)."
-            tasks = [f"Remove/skip {meta.label.lower()} ({quote})", "Update approved Brief baseline"]
+            tasks = [f"Remove/skip {meta.label.lower()} ({stripped_quote})", "Update approved Brief baseline"]
             pot_risks = [f"Dependent modules tied to {meta.label.lower()} may require adjustment.", "Baseline sign-off is invalid until removal is confirmed."]
-            rec_act = f'Confirm removal of "{quote}" in writing before removing tasks.'
+            rec_act = f'Confirm removal of "{stripped_quote}" in writing before removing tasks.'
             eff_reason = change_reason or (f'Client requested removal in reply ("{quote}")' if chg_lbl == "Removed" else None)
             return ScopeCheckItem(
                 id=f"scp-{item.id}",
                 requirement_id=req_id,
                 field=item.field,
                 field_label=meta.label,
-                classification=classification,
+                classification=eff_cls,
                 change_category=change_cat,
                 change_label=chg_lbl,
                 quote=quote,
@@ -669,9 +701,30 @@ def run_scope_check(payload: ScopeCheckRequest) -> ScopeCheckResponse:
     }
 
     extracted_items, _ = run_rule_engine_on_source(norm_msg, "reply", "scp")
-    # Also catch single named extra pages not covered by rule engine as page deliverables
+    baseline_pages_bf = confirmed_map.get("pages_or_scope")
+    baseline_named_pages = (
+        set(_extract_named_page_tokens(f"{baseline_pages_bf.value} {' '.join(baseline_pages_bf.quotes or [])}"))
+        if baseline_pages_bf
+        else set()
+    )
+    # When baseline specifies named pages, promote actioned standalone page mentions (e.g. "Add Blog", "remove Contact")
+    # to pages_or_scope deliverables rather than leaving Blog as generic feature or missing Contact without "page".
+    if baseline_named_pages:
+        for it in extracted_items:
+            if it.rule_id == "FEAT_BLOG" and (it.quote or "").strip().lower() == "blog":
+                it.field = "pages_or_scope"
+                it.category = "deliverable"
+                it.field_label = FIELD_META["pages_or_scope"].label
+                it.summary = f"Page deliverable: {it.quote}"
+
     extra_page_re = re.compile(
         r"\b(?:faq|pricing|portfolio|gallery|testimonials|services|team|blog|contact|home|about|projects?|products?)\s+pages?\b",
+        re.IGNORECASE,
+    )
+    action_bare_page_re = re.compile(
+        r"\b(?:add|include|keep|remove|drop|cut|omit|delete|without|no\s+longer\s+need)\s+(?:a\s+|an\s+|the\s+)?"
+        r"(home|landing|about|services?|pricing|contact|faq|blog|portfolio|projects?|products?|gallery|testimonials?|team|checkout|cart)\b"
+        r"(?!\s+(?:form|system|page|pages|account|accounts))",
         re.IGNORECASE,
     )
     extra_idx = 0
@@ -681,7 +734,7 @@ def run_scope_check(payload: ScopeCheckRequest) -> ScopeCheckResponse:
             continue
         extra_idx += 1
         q_txt = norm_msg[s:e]
-        prefix = norm_msg[max(0, s - 40) : s]
+        prefix = _removal_prefix_window(norm_msg, s)
         neg = bool(_REMOVAL_PREFIX_RE.search(prefix))
         extracted_items.append(
             ReviewItem(
@@ -700,6 +753,32 @@ def run_scope_check(payload: ScopeCheckRequest) -> ScopeCheckResponse:
                 needs_user_check=neg,
             )
         )
+    if baseline_named_pages:
+        for m in action_bare_page_re.finditer(norm_msg):
+            s, e = m.span(1)
+            if any(it.quote_span and not (e <= it.quote_span.start or it.quote_span.end <= s) for it in extracted_items if it.status != "missing"):
+                continue
+            extra_idx += 1
+            q_txt = norm_msg[s:e]
+            prefix = _removal_prefix_window(norm_msg, s)
+            neg = bool(_REMOVAL_PREFIX_RE.search(prefix))
+            extracted_items.append(
+                ReviewItem(
+                    id=f"scp-page-{extra_idx}",
+                    category="deliverable",
+                    field="pages_or_scope",
+                    field_label=FIELD_META["pages_or_scope"].label,
+                    status="unclear" if neg else "confirmed",
+                    summary=f"Page deliverable addition/removal: {q_txt}",
+                    quote=q_txt,
+                    quote_span=QuoteSpan(start=s, end=e, source="reply", text=q_txt),
+                    detected_by="rules",
+                    source="rules",
+                    reason_code="negated" if neg else "explicit",
+                    negation_detected=neg,
+                    needs_user_check=neg,
+                )
+            )
 
     conflicts_in_reply = detect_conflicts(
         [it for it in extracted_items if it.superseded_by is None]

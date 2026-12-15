@@ -3738,5 +3738,157 @@ def test_round3_fix_scope_check_edge_cases():
     assert "12 days" in mod_dl2["updated_requirement"]
 
 
+def test_round3_fix_llm_coercion_performance_and_portfolio_scope(monkeypatch):
+    import app.llm_adapter as la
+
+    # 1. Dental clinic: even if LLM misclassifies "online payment" as visual_style, never surface under visual_style;
+    # and clinic/client asset ownership phrasing never triggers image/logo/photo ownership questions.
+    dental_msg = (
+        "We need a dental clinic website with 5 pages, an appointment request form, "
+        "a 30-day deadline, and a $4,500 budget. It needs mobile support. "
+        "The clinic will supply our logo, images, and photos. "
+        "I am not sure whether we need online payment yet."
+    )
+
+    def fake_dental_groq(req_text, rep_text=None, replies_list=None, deadline_monotonic=None):
+        env = la.LLMExtractionEnvelope.model_validate({
+            "items": [
+                {
+                    "category": "constraint",
+                    "field": "visual_style",
+                    "status": "unclear",
+                    "quote": "online payment",
+                    "reason_code": "hedged",
+                    "cue_word": "not sure",
+                }
+            ]
+        })
+        return env.items, True, "openai/gpt-oss-20b", None, None
+
+    monkeypatch.setenv("LLM_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_fake_dental_key")
+    monkeypatch.setattr("app.analyzer.extract_with_groq", fake_dental_groq)
+    res_dental = analyze_request(AnalyzeRequest(request_text=dental_msg, use_llm=True))
+
+    assert not any(
+        it.field == "visual_style" and "payment" in (it.quote or "").lower()
+        for it in res_dental.review_items
+    )
+    assert not any(
+        q.field == "visual_style" and "payment" in q.question.lower()
+        for q in res_dental.questions
+    )
+    assert any(
+        q.field == "features" and "online payment" in q.question.lower()
+        for q in res_dental.questions
+    )
+    assert not any(q.field == "content_owner" for q in res_dental.questions)
+
+    # 2. Clothing e-commerce: "support many users" and "very fast" explicitly classified as performance requirement
+    ecom_msg = (
+        "We need a clothing e-commerce website with product pages, shopping cart, and payment options. "
+        "Design should be modern and clean. We want it as soon as possible, budget is flexible. "
+        "It should support many users and be very fast. We may need an admin dashboard later."
+    )
+
+    def fake_ecom_groq(req_text, rep_text=None, replies_list=None, deadline_monotonic=None):
+        env = la.LLMExtractionEnvelope.model_validate({
+            "items": [
+                {
+                    "category": "date",
+                    "field": "deadline",
+                    "status": "unclear",
+                    "quote": "very fast",
+                    "reason_code": "vague_term",
+                    "cue_word": "very fast",
+                }
+            ]
+        })
+        return env.items, True, "openai/gpt-oss-20b", None, None
+
+    monkeypatch.setattr("app.analyzer.extract_with_groq", fake_ecom_groq)
+    res_ecom = analyze_request(AnalyzeRequest(request_text=ecom_msg, use_llm=True))
+    perf_items = [it for it in res_ecom.review_items if it.rule_id == "VAGUE_PERFORMANCE"]
+    assert len(perf_items) == 2
+    assert all("performance requirement" in it.summary.lower() for it in perf_items)
+    assert not any(
+        it.field == "deadline" and "fast" in (it.quote or "").lower()
+        for it in res_ecom.review_items
+    )
+    assert any(
+        r.title.lower().startswith("performance requirement")
+        for r in res_ecom.risk_report.items
+    )
+    perf_qs = [q for q in res_ecom.questions if "concurrent users" in q.question.lower()]
+    assert len(perf_qs) == 1 and "response time" in perf_qs[0].question.lower()
+    assert any("as soon as possible" in q.question.lower() and q.field == "deadline" for q in res_ecom.questions)
+    assert any("tentative or future scope" in q.question.lower() and "admin dashboard" in q.question.lower() for q in res_ecom.questions)
+
+    # 3. Portfolio website: bare "Add Blog", "add login", "from 20 to 15 days", "keep budget at $1,000",
+    # and "We no longer need the Contact page" (classified Removed, NEVER unclear).
+    port_base = analyze_request(
+        AnalyzeRequest(
+            request_text=(
+                "Build a portfolio website with Home, About, Projects, and Contact pages. "
+                "Deadline is 20 days. Budget is $1,000. Client provides content and images."
+            ),
+            use_llm=False,
+        )
+    )
+    port_reply = (
+        "For the website: Add Blog, add login, change deadline from 20 to 15 days, "
+        "keep budget at $1,000, we no longer need the Contact page."
+    )
+    r_port = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": [bf.model_dump() for bf in port_base.brief],
+            "baseline_requirements": [tr.model_dump() for tr in port_base.traceability],
+            "new_message": port_reply,
+            "brief_version": "v1",
+            "reply_mode": "incremental",
+        },
+    )
+    assert r_port.status_code == 200
+    d_port = r_port.json()
+    assert d_port["unclear_count"] == 0
+    assert d_port["new_item_count"] == 2
+    assert d_port["changes_existing_count"] == 1
+    assert d_port["removed_count"] == 1
+
+    items = d_port["items"]
+    assert all(it["change_label"] == "Unchanged" for it in items if it["field"] == "project_type")
+    blog = next(it for it in items if "blog" in it["quote"].lower())
+    assert blog["change_label"] == "Added" and blog["field"] == "pages_or_scope"
+    login = next(it for it in items if "login" in it["quote"].lower())
+    assert login["change_label"] == "Added" and login["field"] == "features"
+    dl = next(it for it in items if it["field"] == "deadline")
+    assert dl["change_label"] == "Modified" and dl["updated_requirement"] == "15 days"
+    bud = next(it for it in items if it["field"] == "budget")
+    assert bud["change_label"] == "Unchanged"
+    rem = next(it for it in items if it["change_label"] == "Removed")
+    assert rem["classification"] == "changes_existing"
+    assert rem["classification"] != "unclear"
+    assert rem["previous_requirement"] == "Contact page"
+    assert rem["approval_status"] == "pending_approval"
+
+    # Also verify "remove Contact" without the word "page"
+    r_port_bare = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": [bf.model_dump() for bf in port_base.brief],
+            "baseline_requirements": [tr.model_dump() for tr in port_base.traceability],
+            "new_message": "Remove Contact and add Pricing.",
+            "brief_version": "v1",
+            "reply_mode": "incremental",
+        },
+    )
+    assert r_port_bare.status_code == 200
+    b_items = r_port_bare.json()["items"]
+    assert any(it["change_label"] == "Removed" and it["previous_requirement"].lower() == "contact" for it in b_items)
+    assert any(it["change_label"] == "Added" and it["field"] == "pages_or_scope" and it["quote"].lower() == "pricing" for it in b_items)
+
+
+
 
 

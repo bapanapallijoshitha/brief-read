@@ -59,13 +59,12 @@ def _hedged_question_text(quote: str, cue_word: Optional[str]) -> str:
     cue = (cue_word or "").strip()
     if cue and _UNCERTAINTY_CUE_CHECK_RE.search(cue):
         return (
-            f'You mentioned being undecided about "{quote}" — '
-            f"should {quote} be included in v1, left out, or treated as optional?"
+            f'You noted that "{quote}" is still undecided — '
+            f"should {quote} be included in v1, kept optional, or left out?"
         )
     return (
-        f'You noted "{quote}" as possible future or optional scope'
-        + (f" ({cue})" if cue else "")
-        + f" — should {quote} be included in current scope or saved for a later phase?"
+        f'You mentioned "{quote}" as tentative or future scope — '
+        f"should {quote} be included in v1 or deferred to a later phase?"
     )
 
 
@@ -497,8 +496,16 @@ def build_questions(
                         if peer.quote_span:
                             extra_perf_spans.append(peer.quote_span)
                     if len(perf_quotes) > 1:
-                        q_quote = '" and "'.join(perf_quotes)
-            q_text = _tailored_vague_question(q_quote, it.field, it.rule_id)
+                        q_quote = " and ".join(f'"{pq}"' for pq in perf_quotes)
+                        q_text = (
+                            f"Your brief mentions performance goals ({q_quote}) — "
+                            "how many peak concurrent users should the site support, "
+                            "and what target page-load or response time (in seconds) is required?"
+                        )
+                    else:
+                        q_text = _tailored_vague_question(f'"{q_quote}"', it.field, it.rule_id)
+            else:
+                q_text = _tailored_vague_question(q_quote, it.field, it.rule_id)
         else:
             prio_kind = 2
             q_prio = meta.priority

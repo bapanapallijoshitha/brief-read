@@ -610,7 +610,7 @@ CONFIRMED_PATTERNS: List[PatternRule] = [
     ),
     PatternRule(
         rule_id="DATE_DURATION",
-        pattern=r"\b(?:(?:within|in|under|inside)\s+\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?)|(?<!from\s)\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?)\s+(?:deadline|timeline|turnaround|delivery|launch|window)|(?:deadline|timeline|turnaround|delivery)\s*(?:is|of|:|-)\s*(?:about|around)?\s*\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?)|(?:deadline|timeline|turnaround|delivery)\s+(?:changed\s+|updated\s+|moved\s+|shifted\s+)?(?:from\s+\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?)\s+)?to\s+\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?))\b",
+        pattern=r"\b(?:(?:within|in|under|inside)\s+\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?)|(?<!from\s)\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?)\s+(?:deadline|timeline|turnaround|delivery|launch|window)|(?:deadline|timeline|turnaround|delivery)\s*(?:is|of|:|-)\s*(?:about|around)?\s*\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?)|(?:deadline|timeline|turnaround|delivery)\s+(?:changed\s+|updated\s+|moved\s+|shifted\s+)?(?:from\s+\d+(?:[-\s]+(?:business\s+)?(?:days?|weeks?|months?))?\s+)?to\s+\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?))\b",
         field="deadline",
         category="date",
         summary="Explicit timeline duration stated",
@@ -633,7 +633,7 @@ CONFIRMED_PATTERNS: List[PatternRule] = [
     # Content owner
     PatternRule(
         rule_id="OWNER_CLIENT_SEND",
-        pattern=rf"\b(?:(?:our\s+\w+\s+(?:team|manager|lead|staff)|we|i|(?:the\s+)?client)(?:'ll|\s+will)?\s+(?:send|provide|provides|supply|supplies|share|give)\s+(?:all\s+|the\s+|our\s+|my\s+)?{_ASSET_WORDS}(?:\s*(?:,|and)\s*(?:all\s+|the\s+|our\s+|my\s+)?{_ASSET_WORDS})*|client[- ]provided\s+{_ASSET_WORDS}(?:\s*(?:,|and)\s*{_ASSET_WORDS})*|content\s+is\s+ready|{_ASSET_WORDS}\s+(?:will\s+be|are|is)\s+(?:provided|supplied|sent)\s+by\s+(?:me|us|our\s+team|the\s+client)|(?:we|i)\s+have\s+(?:all\s+|the\s+|our\s+)?(?:photos?|photographs?|images?|text|copy|content|logos?|assets?)\s*(?:ready)?|you\s+(?:write|handle|create|provide|source)\s+(?:all\s+|the\s+)?(?:copy|text|content|images?|photos?|photographs?)|need you to write the (?:copy|text|content))\b",
+        pattern=rf"\b(?:(?:our\s+\w+\s+(?:team|manager|lead|staff|office|clinic|company|business)|the\s+(?:client|clinic|practice|company|business|team|shop|store|owner|founder|hospital|agency|studio)|we|i|client)(?:'ll|\s+will|\s+can|\s+are|\s+is)?\s+(?:going\s+to\s+)?(?:send|sending|provide|provides|providing|supply|supplies|supplying|share|shares|sharing|give|giving)\s+(?:all\s+|the\s+|our\s+|my\s+)?{_ASSET_WORDS}(?:\s*(?:,|and)\s*(?:all\s+|the\s+|our\s+|my\s+)?{_ASSET_WORDS})*|(?:client|customer)[- ](?:provided|supplied)\s+{_ASSET_WORDS}(?:\s*(?:,|and)\s*{_ASSET_WORDS})*|content\s+is\s+ready|{_ASSET_WORDS}(?:\s*(?:,|and)\s*{_ASSET_WORDS})*\s+(?:will\s+be|are|is)\s+(?:client[- ]provided|client[- ]supplied|(?:provided|supplied|sent|shared|given)\s+by\s+(?:me|us|our\s+team|the\s+client|the\s+clinic|the\s+owner|client))|(?:we|i)\s+have\s+(?:all\s+|the\s+|our\s+)?(?:photos?|photographs?|images?|text|copy|content|logos?|assets?)\s*(?:ready)?|you\s+(?:write|handle|create|provide|source)\s+(?:all\s+|the\s+)?(?:copy|text|content|images?|photos?|photographs?)|need you to write the (?:copy|text|content))\b",
         field="content_owner",
         category="responsibility",
         summary="Content ownership stated",
@@ -731,11 +731,11 @@ VAGUE_LEXICON: List[VagueRule] = [
     ),
     VagueRule(
         rule_id="VAGUE_PERFORMANCE",
-        pattern=r"\b(?:support(?:s|ing)?\s+(?:many|lots\s+of|thousands\s+of|heavy|high)\s+users?|high\s+(?:traffic|concurrency|load)|(?:very|super|extremely)\s+fast|fast\s+(?:loading|load\s+times?|performance|speed|response(?:\s+times?)?)|loads?\s+(?:very\s+)?fast|(?:must|should|needs?\s+to)\s+be\s+(?:very\s+)?fast|high[- ]speed)\b",
+        pattern=r"\b(?:(?:support|handle|scale\s+for)(?:s|ing)?\s+(?:many|lots\s+of|thousands\s+of|hundreds\s+of|heavy|high|concurrent)\s+users?|many\s+concurrent\s+users?|high\s+(?:traffic|concurrency|load)|(?:very|super|really|extremely|ultra)\s+fast|fast\s+(?:loading|load\s+times?|performance|speed|response(?:\s+times?)?)|loads?\s+(?:very\s+)?(?:fast|quickly)|(?:must|should|needs?\s+to)\s+be\s+(?:very\s+)?fast|high[- ]speed)\b",
         field="definition_of_done",
         category="constraint",
         note="Performance and traffic requirement stated without measurable metrics (not a delivery deadline).",
-        question_tpl="You mentioned \"{quote}\" — how many concurrent users do you expect at peak, and what target page-load or response time is required?",
+        question_tpl="Your brief mentions performance goals ({quote}) — how many peak concurrent users should the site support, and what target page-load or response time (in seconds) is required?",
     ),
     VagueRule(
         rule_id="VAGUE_URGENCY",

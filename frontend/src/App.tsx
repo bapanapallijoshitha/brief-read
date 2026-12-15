@@ -926,10 +926,64 @@ export default function App() {
       setLegendExpanded(false);
 
       syncOutputsFromAnalysis(fastResult, options?.forceRebuildOutputs);
+      if (lockedBrief && options?.isReplyUpdate) {
+        // Preserve locked approved baseline until individual scope changes are explicitly approved.
+        setEditableBrief(lockedBrief.brief);
+      }
       if (activeReplies.length > 0) {
         setHasAddedReply(true);
         if (fastResult.reply_summary?.summary_text) {
           setReplyAnnouncement(fastResult.reply_summary.summary_text);
+        }
+        const latestReply = activeReplies[activeReplies.length - 1];
+        if (latestReply && !scopeChanges.some((sc) => sc.message.trim() === latestReply.trim())) {
+          void (async () => {
+            try {
+              const baselineResp = prevForDiff
+                ? prevForDiff
+                : await analyzeRequestApi(
+                    { request_text: req, replies: [], use_llm: false },
+                    controller.signal
+                  );
+              if (controller.signal.aborted) return;
+              const baselineBrief = lockedBrief
+                ? applyApprovedScopeChanges(lockedBrief.brief, scopeChanges)
+                : baselineResp.brief;
+              const baselineVer = lockedBrief ? lockedBrief.version : "v1";
+              const scRes = await scopeCheckApi({
+                confirmed_brief: baselineBrief,
+                new_message: latestReply,
+                brief_version: baselineVer,
+                reply_mode: scopeReplyMode,
+                baseline_requirements: baselineResp.traceability ?? [],
+                use_llm: false,
+              });
+              if (controller.signal.aborted) return;
+              setScopeCheckResult(scRes);
+              const nowIso = new Date().toISOString();
+              const initialDecisions: Record<string, { decision: ScopeItemDecision; updatedAt: string }> = {};
+              for (const sc of scRes.items || []) {
+                if (isActionableScopeChange(sc)) {
+                  initialDecisions[sc.id] = { decision: "pending", updatedAt: nowIso };
+                }
+              }
+              const entry: ScopeChangeHistoryEntry = {
+                id: `sc-${Date.now()}`,
+                checkedAt: nowIso,
+                message: latestReply,
+                baselineVersion: baselineVer,
+                replyMode: scopeReplyMode,
+                response: scRes,
+                itemDecisions: initialDecisions,
+                decisionLog: [],
+              };
+              setScopeChanges((prev) =>
+                prev.some((e) => e.message.trim() === latestReply.trim()) ? prev : [entry, ...prev]
+              );
+            } catch {
+              // Non-blocking background sync for left-column reply updates
+            }
+          })();
         }
       }
       recordBriefVersion(
@@ -971,6 +1025,9 @@ export default function App() {
                 return prevSt !== undefined && prevSt !== it.status;
               }).length;
               syncOutputsFromAnalysis(hybridResult, false);
+              if (lockedBrief && options?.isReplyUpdate) {
+                setEditableBrief(lockedBrief.brief);
+              }
               recordBriefVersion(
                 activeReplies.length === 0 ? "v1 (initial)" : `reply ${activeReplies.length}`,
                 hybridResult.readiness.score,
@@ -984,6 +1041,9 @@ export default function App() {
             } else {
               finalResponse = { ...fastResult, verification: hybridResult.verification };
               syncOutputsFromAnalysis(finalResponse, false);
+              if (lockedBrief && options?.isReplyUpdate) {
+                setEditableBrief(lockedBrief.brief);
+              }
               if (hybridResult.verification.fallback_used) {
                 showToast("AI unavailable; switched to Basic mode (lower accuracy)");
               }
@@ -2759,12 +2819,22 @@ export default function App() {
                   tabs={[
                     { id: "questions", label: "Questions", count: editableQuestions.length },
                     { id: "review", label: "Review", count: analysis.review_items.length + analysis.red_flags.length },
-                    { id: "traceability", label: "Traceability", count: analysis.traceability?.length ?? 0 },
+                    { id: "traceability", label: "Traceability", count: effectiveTraceability.length },
                     { id: "brief", label: "Brief" },
                     { id: "risk", label: "Risk", count: analysis.risk_report?.items.length ?? 0 },
                     { id: "approval", label: "Approval" },
                     { id: "versions", label: "Versions", count: versions.length },
-                    { id: "scope", label: "Scope", count: pendingScopeCount > 0 ? pendingScopeCount : scopeChanges.length },
+                    {
+                      id: "scope",
+                      label: "Scope",
+                      count:
+                        pendingScopeCount > 0
+                          ? pendingScopeCount
+                          : scopeChanges.reduce(
+                              (acc, e) => acc + (e.response.items || []).filter(isActionableScopeChange).length,
+                              0
+                            ) || scopeChanges.length,
+                    },
                     {
                       id: "checklist",
                       label: "Checklist",

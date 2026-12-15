@@ -309,7 +309,11 @@ def build_traceability(
                 priority_level=prio,
                 acceptance_criteria=acceptance_criteria,
                 original_sentence=orig_sentence,
-                extracted_requirement=it.summary,
+                extracted_requirement=(
+                    "Performance requirement (needs measurable metrics)"
+                    if it.rule_id == "VAGUE_PERFORMANCE"
+                    else it.summary
+                ),
                 classification=it.status,
                 supporting_evidence=it.quote if it.quote_verified else None,
                 source=src,
@@ -497,10 +501,15 @@ def build_risk_report(
             ev_txt = "Not stated in client request"
         sq_id = q_by_field.get(it.field)
         sq_txt = q_text_by_field.get(it.field) or FIELD_META[it.field].missing_question
+        title_txt = (
+            "Performance requirement — needs measurable metrics"
+            if it.rule_id == "VAGUE_PERFORMANCE"
+            else f"{it.field_label} — {'negated/excluded' if it.negation_detected else it.status}"
+        )
         risks.append(
             RiskItem(
                 id=f"risk-{it.id}",
-                title=f"{it.field_label} — {'negated/excluded' if it.negation_detected else it.status}",
+                title=title_txt,
                 description=what_txt,
                 field=it.field,
                 field_label=it.field_label,

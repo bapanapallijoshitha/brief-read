@@ -372,7 +372,7 @@ def _run_rule_engine_on_source_with_cues(
             start, end = match.span()
             if rule.rule_id == "DATE_DURATION":
                 m_to = re.search(
-                    r"\bfrom\s+\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?)\s+to\s+(\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?))\b",
+                    r"\bfrom\s+\d+(?:[-\s]+(?:business\s+)?(?:days?|weeks?|months?))?\s+to\s+(\d+[-\s]+(?:business\s+)?(?:days?|weeks?|months?))\b",
                     scan_text[start:end],
                     re.IGNORECASE,
                 )
@@ -616,7 +616,11 @@ def _run_rule_engine_on_source_with_cues(
                     field=rule.field,
                     field_label=meta.label,
                     status="unclear",
-                    summary=f"{meta.label}: vague",
+                    summary=(
+                        "Performance requirement: needs metrics"
+                        if rule.rule_id == "VAGUE_PERFORMANCE"
+                        else f"{meta.label}: vague"
+                    ),
                     quote=quote,
                     quote_span=QuoteSpan(
                         start=start, end=end, source=source, text=quote

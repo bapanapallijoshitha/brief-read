@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Dict, List, Optional, Tuple
 from .conflict_detector import detect_conflicts
@@ -97,6 +98,25 @@ def _spans_overlap(a: Optional[QuoteSpan], b: Optional[QuoteSpan]) -> bool:
     return not (a.end <= b.start or b.end <= a.start)
 
 
+_FEATURE_OVERRIDE_RE = re.compile(
+    r"\b(?:online\s+payment|payments?|checkout|shopping\s+cart|cart|booking|appointment|login|sign[- ]?up|mobile\s+support|admin\s+dashboard)\b",
+    re.IGNORECASE,
+)
+_PERF_OVERRIDE_RE = re.compile(
+    r"\b(?:(?:very|super|really|extremely|ultra)\s+fast|fast\s+(?:loading|load\s+times?|performance|speed|response)|(?:many|lots\s+of|concurrent)\s+users?|high\s+(?:traffic|concurrency|load))\b",
+    re.IGNORECASE,
+)
+
+
+def _coerce_llm_misclassified_field(quote: str, field: FieldName, category: Category) -> Tuple[FieldName, Category]:
+    """Prevent common LLM field misclassifications (e.g. online payment -> visual_style, very fast -> deadline)."""
+    if field == "visual_style" and _FEATURE_OVERRIDE_RE.search(quote):
+        return "features", "feature"
+    if field in ("deadline", "features", "pages_or_scope") and _PERF_OVERRIDE_RE.search(quote):
+        return "definition_of_done", "constraint"
+    return field, category
+
+
 def _merge_rule_and_llm_items(
     rule_items: List[ReviewItem],
     llm_verified: List[ReviewItem],
@@ -132,6 +152,21 @@ def _merge_rule_and_llm_items(
                 extra = f" Rules said {rule_status}; model said {llm_it.status}."
                 existing.note = f"{existing.note or ''}{extra}".strip()
         else:
+            # Suppress misclassified LLM overlap when a specific deterministic rule owns that span
+            conflicting_rule_owner = any(
+                existing.field != llm_it.field
+                and existing.category != "context"
+                and not existing.is_context
+                and _spans_overlap(existing.quote_span, llm_it.quote_span)
+                and (
+                    (existing.field == "features" and llm_it.field == "visual_style")
+                    or (existing.field == "definition_of_done" and llm_it.field == "deadline")
+                    or (existing.field == "content_owner" and llm_it.field == "project_type")
+                )
+                for existing in merged
+            )
+            if conflicting_rule_owner:
+                continue
             merged.append(llm_it)
 
     return merged
@@ -554,15 +589,17 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
                         )
                         continue
 
+                    eff_field, eff_cat = _coerce_llm_misclassified_field(span.text, raw_it.field, raw_it.category)
+                    eff_meta = FIELD_META[eff_field]
                     tpl_summary, tpl_note = _template_summary_and_note(
-                        raw_it.field, raw_it.status, span.text, rc, cue
+                        eff_field, raw_it.status, span.text, rc, cue
                     )
                     verified_llm_items.append(
                         ReviewItem(
                             id=f"llm-{idx}",
-                            category=raw_it.category,
-                            field=raw_it.field,
-                            field_label=meta.label,
+                            category=eff_cat,
+                            field=eff_field,
+                            field_label=eff_meta.label,
                             status=raw_it.status,
                             summary=tpl_summary,
                             quote=span.text,
