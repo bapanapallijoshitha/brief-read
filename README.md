@@ -279,9 +279,6 @@ The repository deploys as a single Docker Web Service configured in `Dockerfile`
 - Unanchored relative dates such as `"next Friday"` show `"date not resolved"` rather than guessing a calendar date.
 - Bare figures such as `"50k"` leave currency unspecified rather than assuming a currency.
 
-### Hosting
-- The live application runs on Render's free tier; the first request after inactivity may take `20–60s` while the service wakes.
-
 ---
 
 ## Project Documentation
