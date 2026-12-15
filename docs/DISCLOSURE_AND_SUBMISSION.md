@@ -29,7 +29,8 @@ No git history was altered or rewritten. Every commit hash and timestamp below c
 - `df13519` (`2026-12-14 23:01:24 +0530`) — Stage 6: Double-click guards, 12 browser reliability checks (`cdp_verify_stage6_reliability.py`), mixed-language Telugu & Hindi tests (romanised & native, Basic & mocked AI), full Round 3 documentation & fresh-clone verification.
 - `b9b830d` (`2026-12-14 23:39:54 +0530`) — Improved requirement intelligence and scope tracking across dental clinic, e-commerce, and portfolio workflows.
 - `d19a8d0` (`2026-12-15 18:37:08 +0530`) — Fixed requirement coercion, removal classification, and scope tab synchronization.
-- Local uncommitted changes (on top of `d19a8d0`, **not yet committed, pushed, or deployed**) — Generalized rule idioms/security/a11y/performance extraction, LLM reconciliation guards, multi-page transition/replacement diffs, dialog focus restoration, narrow-viewport grid responsiveness, and updated `79` pytest / `14` frontend unit verification.
+- `f86feda` (`2026-12-15 20:05:34 +0530`) — Generalized rule idioms/security/a11y/performance extraction, LLM reconciliation guards, multi-page transition/replacement diffs, dialog focus restoration, narrow-viewport grid responsiveness, and updated `79` pytest / `14` frontend unit verification (committed locally; 1 commit ahead of `origin/main`, **not yet pushed or deployed**).
+- Local release polish (on top of `f86feda`, **not yet committed, pushed, or deployed**) — Prevented `scripts/benchmark.py` from overwriting `docs/TEST_RESULTS.md` by default, added `node tests/frontend/run_unit_tests.mjs` to GitHub Actions CI, and synchronized documentation & Product PDF with `f86feda`.
 
 ---
 
@@ -119,7 +120,7 @@ No git history was altered or rewritten. Every commit hash and timestamp below c
 | Browser Stage 6 reliability CDP suite (`12/12`) | **PASS** | `tests/browser/cdp_verify_stage6_reliability.py` |
 | Secret scan (repo, Round 3 commits, built JS bundle, `.env` ignored) | **PASS** | Zero leaked credentials |
 | Fresh-clone README verification (at `df13519`) | **PASS** | Earlier fresh-clone setup check passed; re-check after commit if README steps change |
-| Render live deployment health & workflow check (`https://briefready-jmpz.onrender.com/`) | **NOT VERIFIED for local changes** | Local audit/fix changes are not yet committed, pushed, or deployed; verify `/health` and workflow after push |
+| Render live deployment health & workflow check (`https://briefready-jmpz.onrender.com/`) | **NOT VERIFIED for `f86feda`** | Commit `f86feda` (plus local doc/CI polish) is not yet pushed or deployed to Render (`origin/main` is `d19a8d0`); verify `/health` and workflow after push |
 | Live moderated human usability sessions (3–5 participants) | **NOT VERIFIED** | Protocol ready in `docs/UX_TEST_SCRIPT.md` |
 
 ---

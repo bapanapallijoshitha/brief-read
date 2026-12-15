@@ -255,6 +255,12 @@ def main() -> None:
         action="store_true",
         help="Print every field mismatch with id, expected, actual, quote, and rule/reason.",
     )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional Markdown file path to write the benchmark report (does not overwrite docs/TEST_RESULTS.md by default).",
+    )
     args = parser.parse_args()
 
     r30 = evaluate_dataset(
@@ -291,8 +297,8 @@ def main() -> None:
                     )
                 print()
 
-    out_path = ROOT / "docs" / "TEST_RESULTS.md"
-    out_path.write_text(report, encoding="utf-8")
+    if args.output is not None:
+        args.output.write_text(report, encoding="utf-8")
 
 
 if __name__ == "__main__":

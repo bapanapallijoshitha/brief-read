@@ -51,10 +51,11 @@ Standard AI assistants silently fill in blanks or invent deliverables, budgets, 
 
 | Metric | Result | Reference |
 | :--- | :--- | :--- |
-| Backend pytest suite (offline + mocked Groq/Gemini + multilingual) | **71 / 71 passed** | [`backend/tests/test_briefready.py`](../backend/tests/test_briefready.py) |
-| Frontend unit tests (storage, export/import, approvals, Markdown) | **12 / 12 passed** | [`tests/frontend/run_unit_tests.mjs`](../tests/frontend/run_unit_tests.mjs) |
-| Headless Chrome CDP verification suites (Stages 0–6) | **6 / 6 suites passed** | [`tests/browser/`](../tests/browser/) |
-| Label accuracy (`requests_30` / `unseen_10`) | **98.4%** / **96.7%** | [`docs/TEST_RESULTS.md`](TEST_RESULTS.md) |
+| Backend pytest suite (offline + mocked Groq/Gemini + multilingual) | **79 / 79 passed** | [`backend/tests/test_briefready.py`](../backend/tests/test_briefready.py) |
+| Frontend unit tests (storage, export/import, approvals, scope, Markdown) | **14 / 14 passed** | [`tests/frontend/run_unit_tests.mjs`](../tests/frontend/run_unit_tests.mjs) |
+| Headless Chrome CDP verification suites (Stages 0–6) | **6 / 6 suites passed (12 / 12 reliability checks)** | [`tests/browser/`](../tests/browser/) |
+| Label accuracy (`requests_30` / `unseen_10`) | **98.9%** (`185/187`) / **96.7%** (`58/60`) | [`docs/TEST_RESULTS.md`](TEST_RESULTS.md) |
 | Combined vague/missing recall (64 requests) | **118 / 120 (98.3%)** | [`docs/TEST_RESULTS.md`](TEST_RESULTS.md) |
 | Untraceable Confirmed/Unclear quotes | **0** | [`docs/TEST_RESULTS.md`](TEST_RESULTS.md) |
+| Render live deployment check (for `f86feda`) | *Not verified (local `f86feda` unpushed above `origin/main` `d19a8d0`)* | [`docs/DISCLOSURE_AND_SUBMISSION.md`](DISCLOSURE_AND_SUBMISSION.md) |
 | Live moderated human usability sessions | *Not verified (pending 3–5 human sessions)* | [`docs/UX_TEST_SCRIPT.md`](UX_TEST_SCRIPT.md) |

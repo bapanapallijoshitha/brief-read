@@ -107,7 +107,7 @@ backend/.venv/Scripts/python.exe tests/browser/cdp_verify_stage3.py
 backend/.venv/Scripts/python.exe tests/browser/cdp_verify_stage5.py
 backend/.venv/Scripts/python.exe tests/browser/cdp_verify_stage6_reliability.py
 
-# Deterministic 64-request benchmark
+# Deterministic 64-request benchmark (prints report to stdout; pass --output <path> to write a file)
 backend/.venv/Scripts/python.exe scripts/benchmark.py
 ```
 
@@ -115,8 +115,11 @@ backend/.venv/Scripts/python.exe scripts/benchmark.py
 
 BriefReady deploys as a single Docker Web Service configured in `render.yaml` and `Dockerfile`:
 1. Stage 1 builds `frontend/dist` (`npm ci && npm run build`).
-2. Stage 2 installs `backend/requirements.txt`, copies `backend/` and `frontend/dist` into `/app/static`, and runs `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}`.
+2. Stage 2 installs `backend/requirements.txt`, copies `backend/app` and `frontend/dist` into `/app/backend/static` (`FRONTEND_DIST_DIR=/app/backend/static`), and runs `uvicorn app.main:app --app-dir /app/backend --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers`.
 3. Configure `GROQ_API_KEY`, `GEMINI_API_KEY`, and `ALLOWED_ORIGINS` as secret environment variables in Render (`sync: false`). Health check endpoint: `/health`.
+4. **Timeouts & Limits:** Cross-provider AI budget is **20s** (`10s` Groq HTTP timeout, `12s` Gemini timeout with `10s` floor, `1` retry on `bad_json`) before falling back to Basic mode; frontend requests use a **65s** abort timeout, and the backend enforces an in-memory **60 requests/min** sliding-window IP rate limit (`15,000` / `10,000` character input caps).
+
+> **Note:** Latest local implementation commits (`f86feda` plus release docs/CI polish) are **not yet pushed or deployed**; live Render (`https://briefready-jmpz.onrender.com/`) reflects `origin/main` (`d19a8d0`) until pushed.
 
 ## Multilingual Limits
 

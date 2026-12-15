@@ -1,7 +1,7 @@
 # BriefReady Test Results & Benchmark Report
 
 - **Date:** 2026-12-15
-- **Tested Revision:** `d19a8d0` + local uncommitted audit/fix changes (not yet committed, pushed, or deployed)
+- **Tested Revision:** `f86feda` (`main`, 1 commit ahead of `origin/main` `d19a8d0`; plus local documentation & CI polish pending commit/push/deploy)
 - **Commands & Counts:**
   - `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` -> **79 / 79 passed**
   - `node tests\frontend\run_unit_tests.mjs` -> **14 / 14 passed**
@@ -12,7 +12,7 @@
   - `backend\.venv\Scripts\python.exe tests\browser\cdp_verify_stage3.py` -> **PASS**
   - `backend\.venv\Scripts\python.exe tests\browser\cdp_verify_stage5.py` -> **PASS**
   - `backend\.venv\Scripts\python.exe tests\browser\cdp_verify_stage6_reliability.py` -> **PASS (12 / 12 checks)**
-  - `backend\.venv\Scripts\python.exe scripts\benchmark.py` -> **PASS** (`0` untraceable across 64 requests; `118/120 = 98.3%` combined vague/missing recall)
+  - `backend\.venv\Scripts\python.exe scripts\benchmark.py` -> **PASS** (`0` untraceable across 64 requests; `185/187 = 98.9%` on `requests_30.json`; `118/120 = 98.3%` combined vague/missing recall; prints to stdout without overwriting `docs/TEST_RESULTS.md` unless `--output` is passed)
 
 ## 1. Round 3 Verification Matrix
 
@@ -71,11 +71,11 @@ Comparison between the existing 9-field weighted Readiness Score (`compute_readi
 
 ## 3. Deterministic Rule-Engine Benchmark (`scripts/benchmark.py`)
 
-Measured across 64 requests (`use_llm=False`, offline, local working tree on `d19a8d0`, 2026-12-15):
+Measured across 64 requests (`use_llm=False`, offline, commit `f86feda`, 2026-12-15):
 
 - **Untraceable Confirmed/Unclear items across all 64 requests:** **0**
 - **Combined Vague / Missing recall:** **118 / 120 (98.3%)**
-- **30-Request Set (`requests_30.json`):** **185 / 187 (98.9%)** accuracy, **74 / 76 (97.4%)** vague/missing recall, avg **2.0 ms** / max **19.6 ms**
-- **Unseen 10-Request Set (`unseen_10.json`):** **58 / 60 (96.7%)** accuracy, **25 / 25 (100.0%)** vague/missing recall, avg **1.6 ms** / max **2.9 ms**
+- **30-Request Set (`requests_30.json`):** **185 / 187 (98.9%)** accuracy, **74 / 76 (97.4%)** vague/missing recall, avg **2.1 ms** / max **20.3 ms**
+- **Unseen 10-Request Set (`unseen_10.json`):** **58 / 60 (96.7%)** accuracy, **25 / 25 (100.0%)** vague/missing recall, avg **2.0 ms** / max **3.5 ms**
 - **Self-Corrections Set (`corrections_set.json`):** **11 / 11 (100.0%)** accuracy, **3 / 3 (100.0%)** superseded recall
 - **Follow-Up Set (`followup_20.json`):** **71 / 71 (100.0%)** accuracy, **17 / 17 (100.0%)** vague/missing recall, **6 / 6 (100.0%)** superseded recall

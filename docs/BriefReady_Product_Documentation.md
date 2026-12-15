@@ -96,10 +96,10 @@ When `GROQ_API_KEY` and `GEMINI_API_KEY` are unset, `LLM_ENABLED=false`, *"Do no
 ## Running Tests & Build
 
 ```bash
-# Backend pytest suite (71 tests, offline + mocked Groq/Gemini)
+# Backend pytest suite (79 tests, offline + mocked Groq/Gemini)
 backend/.venv/Scripts/python.exe -m pytest backend/tests -v
 
-# Frontend unit tests (12 tests covering storage, export/import, approvals, Markdown, samples)
+# Frontend unit tests (14 tests covering storage, export/import, approvals, scope tracking, Markdown, samples)
 node tests/frontend/run_unit_tests.mjs
 
 # TypeScript check & production Vite bundle
@@ -113,7 +113,7 @@ backend/.venv/Scripts/python.exe tests/browser/cdp_verify_stage3.py
 backend/.venv/Scripts/python.exe tests/browser/cdp_verify_stage5.py
 backend/.venv/Scripts/python.exe tests/browser/cdp_verify_stage6_reliability.py
 
-# Deterministic 64-request benchmark
+# Deterministic 64-request benchmark (prints report to stdout; pass --output <path> to write a file)
 backend/.venv/Scripts/python.exe scripts/benchmark.py
 ```
 
@@ -121,8 +121,11 @@ backend/.venv/Scripts/python.exe scripts/benchmark.py
 
 BriefReady deploys as a single Docker Web Service configured in `render.yaml` and `Dockerfile`:
 1. Stage 1 builds `frontend/dist` (`npm ci && npm run build`).
-2. Stage 2 installs `backend/requirements.txt`, copies `backend/` and `frontend/dist` into `/app/static`, and runs `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}`.
+2. Stage 2 installs `backend/requirements.txt`, copies `backend/app` and `frontend/dist` into `/app/backend/static` (`FRONTEND_DIST_DIR=/app/backend/static`), and runs `uvicorn app.main:app --app-dir /app/backend --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers`.
 3. Configure `GROQ_API_KEY`, `GEMINI_API_KEY`, and `ALLOWED_ORIGINS` as secret environment variables in Render (`sync: false`). Health check endpoint: `/health`.
+4. **Timeouts & Limits:** Cross-provider AI budget is **20s** (`10s` Groq HTTP timeout, `12s` Gemini timeout with `10s` floor, `1` retry on `bad_json`) before falling back to Basic mode; frontend requests use a **65s** abort timeout, and the backend enforces an in-memory **60 requests/min** sliding-window IP rate limit (`15,000` / `10,000` character input caps).
+
+> **Note:** Latest local implementation commits (`f86feda` plus release docs/CI polish) are **not yet pushed or deployed**; live Render (`https://briefready-jmpz.onrender.com/`) reflects `origin/main` (`d19a8d0`) until pushed.
 
 ## Multilingual Limits
 
@@ -144,7 +147,6 @@ BriefReady deploys as a single Docker Web Service configured in `render.yaml` an
 - [docs/ROADMAP.md](docs/ROADMAP.md) — Product roadmap & deliberately dropped items
 - [docs/DISCLOSURE_AND_SUBMISSION.md](docs/DISCLOSURE_AND_SUBMISSION.md) — Timeline honesty, Round 2->3 fixes, plan changes, demo script, limitations
 - [docs/UX_TEST_SCRIPT.md](docs/UX_TEST_SCRIPT.md) — Usability test script & heuristic review
-
 
 ---
 
@@ -211,7 +213,6 @@ Every feature below is marked **Verified** (backed by automated test or browser 
 | Markdown export (project title, provider, readiness, verified quotes, risks, questions, scope history, approvals, estimates) & Print-to-PDF (hides toasts/buttons) | **Verified** | `cdp_verify_stage3.py`, `run_unit_tests.mjs` |
 | Stepper (`Analyse`, `Clarify`, `Track changes`), 6 one-click samples, accessible toasts (Esc + fallback + error), system dark mode + manual override, zero horizontal overflow (`360px`/`768px`/`1280px`) | **Verified** | `cdp_verify_stage5.py` |
 | Live moderated human usability sessions (3–5 participants) | **Not Verified** | Protocol ready in `docs/UX_TEST_SCRIPT.md`; human sessions pending |
-
 
 ---
 
@@ -286,16 +287,15 @@ BriefReady is a stateless single-service web application: a React + TypeScript +
 - **Secret Handling:** API keys (`GROQ_API_KEY`, `GEMINI_API_KEY`) live only on the server, are redacted from error messages/logs (`_API_KEY_LEAK_RE`), and stripped from JSON exports (`SENSITIVE_KEY_RE`).
 - **Rate Limiting & Safe Validation:** 60 requests/min sliding window per client IP; 422 and 500 responses never echo client text.
 
-
 ---
 
 # BriefReady Test Results & Benchmark Report
 
-- **Date:** 2026-12-14
-- **Tested Commit:** `993fe74` (code & browser suites) + Stage 6 test additions
+- **Date:** 2026-12-15
+- **Tested Revision:** `f86feda` (`main`, 1 commit ahead of `origin/main` `d19a8d0`; plus local documentation & CI polish pending commit/push/deploy)
 - **Commands & Counts:**
-  - `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` -> **71 / 71 passed**
-  - `node tests\frontend\run_unit_tests.mjs` -> **12 / 12 passed**
+  - `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` -> **79 / 79 passed**
+  - `node tests\frontend\run_unit_tests.mjs` -> **14 / 14 passed**
   - `npm.cmd run build --prefix frontend` (`tsc -b && vite build`) -> **PASS** (0 TypeScript errors, bundle built)
   - `backend\.venv\Scripts\python.exe tests\browser\cdp_verify_stage0.py` -> **PASS**
   - `backend\.venv\Scripts\python.exe tests\browser\cdp_verify_stage1.py` -> **PASS**
@@ -303,7 +303,7 @@ BriefReady is a stateless single-service web application: a React + TypeScript +
   - `backend\.venv\Scripts\python.exe tests\browser\cdp_verify_stage3.py` -> **PASS**
   - `backend\.venv\Scripts\python.exe tests\browser\cdp_verify_stage5.py` -> **PASS**
   - `backend\.venv\Scripts\python.exe tests\browser\cdp_verify_stage6_reliability.py` -> **PASS (12 / 12 checks)**
-  - `backend\.venv\Scripts\python.exe scripts\benchmark.py` -> **PASS** (`0` untraceable across 64 requests; `118/120 = 98.3%` combined vague/missing recall)
+  - `backend\.venv\Scripts\python.exe scripts\benchmark.py` -> **PASS** (`0` untraceable across 64 requests; `185/187 = 98.9%` on `requests_30.json`; `118/120 = 98.3%` combined vague/missing recall; prints to stdout without overwriting `docs/TEST_RESULTS.md` unless `--output` is passed)
 
 ## 1. Round 3 Verification Matrix
 
@@ -328,13 +328,16 @@ BriefReady is a stateless single-service web application: a React + TypeScript +
 | `test_stage6_basic_mode_extracts_all_six_rule_categories` | pytest | Budget, date, page count, platform, revisions, vague phrase in Basic mode | All 6 categories extracted accurately | Confirmed 5 fields + unclear `visual_style` | **PASS** |
 | `test_stage6_readiness_six_sample_comparison_no_double_counting` | pytest | 6 sample briefs | `Clear >= 80`, `Vague < 50`, 9 core weights sum to 100 without double-counting | `sum == 100`, monotonic ordering | **PASS** |
 | `test_stage6_unrelated_statements_never_produce_conflicts` | pytest | Distinct deliverables (website vs mobile app) | 0 conflicts | `res.conflicts == []` | **PASS** |
-| `export_import_round_trip` & `export_bundle_strips_secrets` | frontend unit | Project bundle + `apiKey: "gsk_supersecret"` | Schema v1 round-trip intact; secrets stripped | Secret absent; project fields restored | **PASS** |
+| `test_round3_fix_dental_clinic_workflow`, `test_round3_fix_ecommerce_clothing_workflow`, `test_round3_fix_portfolio_scope_change_workflow`, `test_round3_fix_scope_check_edge_cases`, `test_round3_fix_llm_coercion_performance_and_portfolio_scope` | pytest | Dental clinic, e-commerce performance/tentative scope, portfolio page add/remove/budget, scope edge cases & LLM overrides | Accurate page classification, performance separation, exact portfolio diffs, LLM coercion safety | All 5 regression suites passed | **PASS** |
+| `test_general_categories_security_a11y_integrations_pricing_and_non_exclusion_idioms`, `test_general_trailing_negations_transitions_and_replace_mode_pages`, `test_general_llm_reconciliation_blocks_resurrection_context_and_override` | pytest | Security/a11y/integrations, non-exclusion idioms (`no later than`), transitions, replace-mode removals, LLM anti-resurrection | Confirmed idioms, exact page transitions/removals, retracted claims blocked | All 3 generalized logic suites passed | **PASS** |
+| `export_import_round_trip` & `export_bundle_strips_secrets` | frontend unit | Project bundle + `apiKey: "gsk_EXAMPLE_NOT_A_REAL_KEY"` | Schema v1 round-trip intact; secrets stripped | Secret absent; project fields restored | **PASS** |
 | `malformed_wrong_version_oversized_rejected` & `duplicate_project_handling_never_overwrites` | frontend unit | Corrupt JSON, wrong version, >5 MB, duplicate IDs | Rejected without touching data; `keep_copy` / `skip` never overwrite | All assertions passed | **PASS** |
 | `storage_unavailable_and_quota_exceeded_safe` & `stage6_corrupted_storage_does_not_crash_export_import` | frontend unit | Throwing `QuotaExceededError` & corrupt JSON store | Graceful `{ok: false, quotaExceeded: true}` and non-crashing error | All assertions passed | **PASS** |
 | `markdown_export_contains_provider_readiness_history_approvals_estimates_and_verified_quotes_only` | frontend unit | Analyzed project with verified & unverified quotes + scope approvals | Includes title, provider, readiness, verified quotes only, risks, questions, history, approvals, `"estimate"` | All assertions passed | **PASS** |
 | `approved_scope_change_updates_brief_while_rejected_does_not` | frontend unit | 1 Approved + 1 Rejected scope change | Approved updates brief; Rejected stays in history only | Brief deadline updated; blog omitted | **PASS** |
 | `readiness_recalculates_after_approved_scope_change_and_keeps_questions_high_first` | frontend unit | Approved budget scope change + mixed priority questions | Readiness recalculates; questions High->Medium->Low | Score updated; High before Low | **PASS** |
 | `stage6_copy_all_questions_and_markdown_keep_high_priority_first` & `stage6_approval_request_message_includes_estimate_label` & `stage6_six_sample_presets_match_required_labels` | frontend unit | Ranked questions, scope item, `SAMPLE_PRESETS` | High-first text, `(estimate)` tag, exact 6 sample labels | All assertions passed | **PASS** |
+| `round3_fix_portfolio_page_scope_and_traceability_history` & `general_consecutive_replies_replacement_and_partial_approvals` | frontend unit | Multi-page portfolio changes, consecutive replies, replace-mode omissions, partial approvals | Portfolio preserved, `Added`/`Removed` pages, pending items kept after partial approval | All assertions passed | **PASS** |
 | `cdp_verify_stage0.py` | browser (CDP) | Fabricated Groq quote on built SPA (CSP active) | Assumption badge, `"quote not verified"`, fake quote absent from DOM | `hasFakeQuoteInDom: false`, `reviewCardCount: 1` | **PASS** |
 | `cdp_verify_stage1.py` | browser (CDP) | Lock baseline -> scope check -> Approve 1, Reject 1 -> reload | Approved updates brief, Rejected stays in history, survives reload | `pressedStates: ["Approved", "Rejected"]` | **PASS** |
 | `cdp_verify_stage2.py` | browser (CDP) | `Contradictory requirements` sample in Basic mode | High risks visible; Medium/Low collapsed (`aria-expanded="false"`); side-by-side conflicts; disclaimer | All checks passed | **PASS** |
@@ -359,15 +362,14 @@ Comparison between the existing 9-field weighted Readiness Score (`compute_readi
 
 ## 3. Deterministic Rule-Engine Benchmark (`scripts/benchmark.py`)
 
-Measured across 64 requests (`use_llm=False`, offline, commit `993fe74`, 2026-12-14):
+Measured across 64 requests (`use_llm=False`, offline, commit `f86feda`, 2026-12-15):
 
 - **Untraceable Confirmed/Unclear items across all 64 requests:** **0**
 - **Combined Vague / Missing recall:** **118 / 120 (98.3%)**
-- **30-Request Set (`requests_30.json`):** **184 / 187 (98.4%)** accuracy, **74 / 76 (97.4%)** vague/missing recall, avg **1.7 ms** / max **14.3 ms**
-- **Unseen 10-Request Set (`unseen_10.json`):** **58 / 60 (96.7%)** accuracy, **25 / 25 (100.0%)** vague/missing recall, avg **1.4 ms** / max **2.8 ms**
+- **30-Request Set (`requests_30.json`):** **185 / 187 (98.9%)** accuracy, **74 / 76 (97.4%)** vague/missing recall, avg **2.1 ms** / max **20.3 ms**
+- **Unseen 10-Request Set (`unseen_10.json`):** **58 / 60 (96.7%)** accuracy, **25 / 25 (100.0%)** vague/missing recall, avg **2.0 ms** / max **3.5 ms**
 - **Self-Corrections Set (`corrections_set.json`):** **11 / 11 (100.0%)** accuracy, **3 / 3 (100.0%)** superseded recall
 - **Follow-Up Set (`followup_20.json`):** **71 / 71 (100.0%)** accuracy, **17 / 17 (100.0%)** vague/missing recall, **6 / 6 (100.0%)** superseded recall
-
 
 ---
 
@@ -405,7 +407,6 @@ Measured across 64 requests (`use_llm=False`, offline, commit `993fe74`, 2026-12
 | **Optional cloud sync** | Deferred to Phase 3 | Kept browser-only with JSON export/import backup to preserve zero-account, zero-DB operation in Round 3. |
 | **Wider language support** | Deferred to Phase 3 | Focused Round 3 on honest handling (exact quotes, no silent translation, low-confidence notice) for mixed English + Telugu/Hindi. |
 
-
 ---
 
 # BriefReady — Disclosures, Round 3 Evidence, Demo Script & Final Checklist
@@ -436,7 +437,11 @@ No git history was altered or rewritten. Every commit hash and timestamp below c
 - `4855aa8` (`2026-12-13 22:19:54 +0530`) — Browser verification cleanup and scope change management verification.
 - `35ba041` (`2026-12-14 20:17:15 +0530`) — Stage 4: Print-to-PDF hiding of toasts/buttons, verified-only quotes in Markdown, browser storage quota check.
 - `993fe74` (`2026-12-14 22:18:30 +0530`) — Stage 5: `Analyse -> Clarify -> Track changes` stepper, 6 one-click samples, Esc/fallback/error toasts, system `@media (prefers-color-scheme: dark)` + Light/Dark override, mobile sample visibility.
-- Stage 6 commit (this commit) — Double-click guards, 12 browser reliability checks (`cdp_verify_stage6_reliability.py`), mixed-language Telugu & Hindi tests (romanised & native, Basic & mocked AI), full Round 3 documentation & fresh-clone verification.
+- `df13519` (`2026-12-14 23:01:24 +0530`) — Stage 6: Double-click guards, 12 browser reliability checks (`cdp_verify_stage6_reliability.py`), mixed-language Telugu & Hindi tests (romanised & native, Basic & mocked AI), full Round 3 documentation & fresh-clone verification.
+- `b9b830d` (`2026-12-14 23:39:54 +0530`) — Improved requirement intelligence and scope tracking across dental clinic, e-commerce, and portfolio workflows.
+- `d19a8d0` (`2026-12-15 18:37:08 +0530`) — Fixed requirement coercion, removal classification, and scope tab synchronization.
+- `f86feda` (`2026-12-15 20:05:34 +0530`) — Generalized rule idioms/security/a11y/performance extraction, LLM reconciliation guards, multi-page transition/replacement diffs, dialog focus restoration, narrow-viewport grid responsiveness, and updated `79` pytest / `14` frontend unit verification (committed locally; 1 commit ahead of `origin/main`, **not yet pushed or deployed**).
+- Local release polish (on top of `f86feda`, **not yet committed, pushed, or deployed**) — Prevented `scripts/benchmark.py` from overwriting `docs/TEST_RESULTS.md` by default, added `node tests/frontend/run_unit_tests.mjs` to GitHub Actions CI, and synchronized documentation & Product PDF with `f86feda`.
 
 ---
 
@@ -444,9 +449,9 @@ No git history was altered or rewritten. Every commit hash and timestamp below c
 
 | Improvement | Where It Appears in the App | Automated Tests (pytest & frontend unit) | Browser Check (CDP) | Live Result |
 | :--- | :--- | :--- | :--- | :--- |
-| **Improvement 1 — Smart Requirement Intelligence:** extracts and verifies client requirements using original message quotes; helps users distinguish confirmed details from assumptions and missing information | `Review` tab (`Assumption`, `Confirmed`, `Unclear`, `Missing` chips + `quote not verified` + Normalized badges), `Traceability` tab (`REQ-001`…), `Brief` tab (`To be confirmed` for unverified/missing), header provider badge (`Groq` / `Gemini` / `Basic mode: lower accuracy`) | `test_stage1_bad_json_retries_once_then_falls_back_to_gemini_within_20s_and_ignores_verified`, `test_stage2_unverified_quote_becomes_assumption_and_hides_fake_quote`, `test_stage2_fuzzy_match_never_marks_confirmed_end_to_end`, `test_stage2_normalized_currency_and_date_attached_to_items_and_brief`, `test_stage2_stable_requirement_ids_across_edits_and_replies`, `test_stage6_basic_mode_extracts_all_six_rule_categories` | `cdp_verify_stage0.py` (`hasFakeQuoteInDom: false`, `assumptionBadgeCount: 2`), `cdp_verify_stage5.py`, `cdp_verify_stage6_reliability.py` (`date not resolved`) | Verified on live `/health` + single-service CSP build; full live incognito walkthrough run in Stage 6.7 |
-| **Improvement 2 — Intelligent Risk and Clarification Engine:** detects vague requirements, contradictions and project risks, then generates prioritised client questions; helps freelancers clarify expectations before starting work | `Risk` tab (High/Critical visible, Medium/Low collapsed with `aria-expanded`, revision policy badge, one-line `"Why it matters"`, ready-to-send question), `Review` tab (side-by-side `Statement A` / `Statement B` conflicts), `Questions` tab (High-first ordering, `"Copy message preview"` / `"Copy all"`), `Project Readiness` card with disclaimer & breakdown | `test_stage2_risks_conflicts_revision_policy_and_readiness`, `test_stage2_questions_strictly_high_priority_first_even_with_correction`, `test_stage6_readiness_six_sample_comparison_no_double_counting`, `test_stage6_unrelated_statements_never_produce_conflicts`, `stage6_copy_all_questions_and_markdown_keep_high_priority_first` | `cdp_verify_stage2.py` (collapsed Medium/Low toggles, side-by-side conflicts, readiness disclaimer), `cdp_verify_stage5.py` (mobile conflict stacking at `360px`) | Verified on built single-service app; live incognito walkthrough run in Stage 6.7 |
-| **Improvement 3 — Scope Change Management:** tracks changes in client replies, highlights modified requirements and supports approval decisions; helps users avoid misunderstandings and unexpected scope increases | `Scope` tab (Baseline badge, `"Adds to the original"` vs `"Replaces the full scope"` radio, `Added`/`Modified`/`Removed`/`Unchanged`/`Unclear change` badges, struck-through old + highlighted new values, `"estimate"` impact notes, `Pending`/`Approved`/`Rejected` buttons, `"Copy approval request"`, Complete Change History), `Brief` tab (updated by Approved only) | `test_stage1_scope_change_incremental_replace_modified_removed_estimates`, `test_stage1_approval_decisions_schema_and_risk_severity_counts`, `approved_scope_change_updates_brief_while_rejected_does_not`, `readiness_recalculates_after_approved_scope_change_and_keeps_questions_high_first`, `stage6_approval_request_message_includes_estimate_label` | `cdp_verify_stage1.py` (Approve 1, Reject 1, reload persistence, Brief update), `cdp_verify_stage3.py`, `cdp_verify_stage5.py` (`Scope-creep reply`, `No-change reply`), `cdp_verify_stage6_reliability.py` | Verified on built single-service app; live incognito walkthrough run in Stage 6.7 |
+| **Improvement 1 — Smart Requirement Intelligence:** extracts and verifies client requirements using original message quotes; helps users distinguish confirmed details from assumptions and missing information | `Review` tab (`Assumption`, `Confirmed`, `Unclear`, `Missing` chips + `quote not verified` + Normalized badges), `Traceability` tab (`REQ-001`…), `Brief` tab (`To be confirmed` for unverified/missing), header provider badge (`Groq` / `Gemini` / `Basic mode: lower accuracy`) | `test_stage1_bad_json_retries_once_then_falls_back_to_gemini_within_20s_and_ignores_verified`, `test_stage2_unverified_quote_becomes_assumption_and_hides_fake_quote`, `test_stage2_fuzzy_match_never_marks_confirmed_end_to_end`, `test_stage2_normalized_currency_and_date_attached_to_items_and_brief`, `test_stage2_stable_requirement_ids_across_edits_and_replies`, `test_stage6_basic_mode_extracts_all_six_rule_categories`, `test_general_categories_security_a11y_integrations_pricing_and_non_exclusion_idioms` | `cdp_verify_stage0.py` (`hasFakeQuoteInDom: false`, `assumptionBadgeCount: 2`), `cdp_verify_stage5.py`, `cdp_verify_stage6_reliability.py` (`date not resolved`) | Verified locally on built single-service CSP build; pending commit/push and live Render verification |
+| **Improvement 2 — Intelligent Risk and Clarification Engine:** detects vague requirements, contradictions and project risks, then generates prioritised client questions; helps freelancers clarify expectations before starting work | `Risk` tab (High/Critical visible, Medium/Low collapsed with `aria-expanded`, revision policy badge, one-line `"Why it matters"`, ready-to-send question), `Review` tab (side-by-side `Statement A` / `Statement B` conflicts), `Questions` tab (High-first ordering, `"Copy message preview"` / `"Copy all"`), `Project Readiness` card with disclaimer & breakdown | `test_stage2_risks_conflicts_revision_policy_and_readiness`, `test_stage2_questions_strictly_high_priority_first_even_with_correction`, `test_stage6_readiness_six_sample_comparison_no_double_counting`, `test_stage6_unrelated_statements_never_produce_conflicts`, `test_round3_fix_dental_clinic_workflow`, `test_round3_fix_ecommerce_clothing_workflow`, `stage6_copy_all_questions_and_markdown_keep_high_priority_first` | `cdp_verify_stage2.py` (collapsed Medium/Low toggles, side-by-side conflicts, readiness disclaimer), `cdp_verify_stage5.py` (mobile conflict stacking at `360px`) | Verified locally on built single-service app; pending commit/push and live Render verification |
+| **Improvement 3 — Scope Change Management:** tracks changes in client replies, highlights modified requirements and supports approval decisions; helps users avoid misunderstandings and unexpected scope increases | `Scope` tab (Baseline badge, `"Adds to the original"` vs `"Replaces the full scope"` radio, `Added`/`Modified`/`Removed`/`Unchanged`/`Unclear change` badges, struck-through old + highlighted new values, `"estimate"` impact notes, `Pending`/`Approved`/`Rejected` buttons, `"Copy approval request"`, Complete Change History), `Brief` tab (updated by Approved only) | `test_stage1_scope_change_incremental_replace_modified_removed_estimates`, `test_stage1_approval_decisions_schema_and_risk_severity_counts`, `test_round3_fix_portfolio_scope_change_workflow`, `test_general_trailing_negations_transitions_and_replace_mode_pages`, `approved_scope_change_updates_brief_while_rejected_does_not`, `readiness_recalculates_after_approved_scope_change_and_keeps_questions_high_first`, `round3_fix_portfolio_page_scope_and_traceability_history`, `general_consecutive_replies_replacement_and_partial_approvals` | `cdp_verify_stage1.py` (Approve 1, Reject 1, reload persistence, Brief update), `cdp_verify_stage3.py`, `cdp_verify_stage5.py` (`Scope-creep reply`, `No-change reply`), `cdp_verify_stage6_reliability.py` | Verified locally on built single-service app; pending commit/push and live Render verification |
 
 ---
 
@@ -488,7 +493,7 @@ No git history was altered or rewritten. Every commit hash and timestamp below c
 | **Risks & conflicts** | Flat list, inline conflicts | High visible; Medium/Low collapsed (`aria-expanded`); side-by-side conflicts stacking on mobile; 4-state revision policy |
 | **Scope change tracking** | Single mode, pending-only | `"Adds to the original"` vs `"Replaces the full scope"`, `Added`/`Modified`/`Removed`/`Unchanged`, `Pending`/`Approved`/`Rejected` updating Brief & Readiness |
 | **Backup & resilience** | LocalStorage only | Schema-v1 JSON export/import, duplicate handling, QuotaExceeded warning, corrupted storage recovery |
-| **UI & Testing** | 4-step bar, 48 pytest | 3-step (`Analyse`, `Clarify`, `Track changes`), 6 required samples, Esc/fallback toasts, system dark mode, 71 pytest + 12 unit + 6 CDP suites |
+| **UI & Testing** | 4-step bar, 48 pytest | 3-step (`Analyse`, `Clarify`, `Track changes`), 6 required samples, Esc/fallback toasts, system dark mode, 79 pytest + 14 unit + 6 CDP suites |
 
 ---
 
@@ -519,14 +524,14 @@ No git history was altered or rewritten. Every commit hash and timestamp below c
 
 | Check | Status | Notes / Evidence |
 | :--- | :--- | :--- |
-| Backend pytest suite (`71/71`) | **PASS** | `backend/.venv/Scripts/python.exe -m pytest backend/tests -v` |
-| Frontend unit tests (`12/12`) | **PASS** | `node tests/frontend/run_unit_tests.mjs` |
+| Backend pytest suite (`79/79`) | **PASS** | `backend/.venv/Scripts/python.exe -m pytest backend/tests -v` |
+| Frontend unit tests (`14/14`) | **PASS** | `node tests/frontend/run_unit_tests.mjs` |
 | TypeScript & Vite production build | **PASS** | `npm.cmd run build --prefix frontend` |
 | Browser Stage 0–5 CDP suites (`stage0`, `stage1`, `stage2`, `stage3`, `stage5`) | **PASS** | Single-service FastAPI + `frontend/dist` with CSP active |
 | Browser Stage 6 reliability CDP suite (`12/12`) | **PASS** | `tests/browser/cdp_verify_stage6_reliability.py` |
 | Secret scan (repo, Round 3 commits, built JS bundle, `.env` ignored) | **PASS** | Zero leaked credentials |
-| Fresh-clone README verification | **PASS** | Verified in Stage 6.8 |
-| Render live deployment health & workflow check (`https://briefready-jmpz.onrender.com/`) | **PASS / Pending post-push recheck** | Pre-push `/health` HTTP 200; post-push deploy & live incognito workflow checked in 6.6 / 6.7 |
+| Fresh-clone README verification (at `df13519`) | **PASS** | Earlier fresh-clone setup check passed; re-check after commit if README steps change |
+| Render live deployment health & workflow check (`https://briefready-jmpz.onrender.com/`) | **NOT VERIFIED for `f86feda`** | Commit `f86feda` (plus local doc/CI polish) is not yet pushed or deployed to Render (`origin/main` is `d19a8d0`); verify `/health` and workflow after push |
 | Live moderated human usability sessions (3–5 participants) | **NOT VERIFIED** | Protocol ready in `docs/UX_TEST_SCRIPT.md` |
 
 ---
@@ -536,6 +541,5 @@ No git history was altered or rewritten. Every commit hash and timestamp below c
 - **Backend:** FastAPI, Pydantic, Uvicorn (MIT/BSD); `httpx` (BSD); `google-genai` (Apache-2.0); `python-dotenv`, `pytest` (BSD/MIT).
 - **Frontend:** React, React DOM, Vite, TypeScript (MIT); `lucide-react` (ISC).
 - **AI Coding Assistance:** Workspace coding assistance (Antigravity / Gemini) was used during implementation, verification, and documentation; every rule, test, and output was executed and inspected locally.
-
 
 ---
