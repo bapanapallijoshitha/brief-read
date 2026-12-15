@@ -647,4 +647,93 @@ runTest("round3_fix_portfolio_page_scope_and_traceability_history", () => {
   assert.equal(loginTr.user_review_status, "pending_review");
 });
 
+runTest("general_consecutive_replies_replacement_and_partial_approvals", () => {
+  const baseBrief = [
+    { field: "project_type", label: "Project type", value: "SaaS web app", status: "confirmed", quotes: ["SaaS web app"] },
+    { field: "pages_or_scope", label: "Deliverables & scope", value: "Home, About, Projects, and Contact pages", status: "confirmed", quotes: ["Home, About, Projects, and Contact pages"] },
+    { field: "platform_or_stack", label: "Platform / stack", value: "WordPress", status: "confirmed", quotes: ["WordPress"] },
+    { field: "integrations", label: "Integrations", value: "HubSpot", status: "confirmed", quotes: ["HubSpot"] },
+    { field: "budget", label: "Budget", value: "$1,000", status: "confirmed", quotes: ["$1,000"] },
+  ];
+  const scopeHistory = [
+    // Newest first (reversed internally to apply chronologically)
+    {
+      id: "sc-2",
+      checkedAt: "2026-12-15T11:00:00Z",
+      message: "Move budget to $1,500 and add Pricing page",
+      baselineVersion: "v1",
+      replyMode: "incremental",
+      response: {
+        normalized_message: "Move budget to $1,500 and add Pricing page",
+        reply_mode: "incremental",
+        in_scope_count: 0, new_item_count: 1, changes_existing_count: 1, removed_count: 0, unclear_count: 0,
+        scope_expansion_detected: true, suggested_reply: "",
+        items: [
+          {
+            id: "s2-bud", requirement_id: "REQ-005", field: "budget", field_label: "Budget",
+            classification: "changes_existing", change_category: "modified_requirement", change_label: "Modified",
+            quote: "$1,500", quote_verified: true, previous_requirement: "$1,000", updated_requirement: "$1,500",
+            suggested_response: "Update budget?",
+          },
+          {
+            id: "s2-prc", requirement_id: "REQ-NEW-002", field: "pages_or_scope", field_label: "Deliverables & scope",
+            classification: "new_item", change_category: "new_requirement", change_label: "Added",
+            quote: "Pricing page", quote_verified: true, previous_requirement: null, updated_requirement: "Pricing page",
+            suggested_response: "Add Pricing page?",
+          },
+        ],
+      },
+      itemDecisions: {
+        "s2-bud": { decision: "approved", updatedAt: "2026-12-15T11:01:00Z" },
+        "s2-prc": { decision: "pending", updatedAt: "2026-12-15T11:00:00Z" },
+      },
+    },
+    {
+      id: "sc-1",
+      checkedAt: "2026-12-15T10:00:00Z",
+      message: "Switch WordPress to React, replace HubSpot with Calendly",
+      baselineVersion: "v1",
+      replyMode: "incremental",
+      response: {
+        normalized_message: "Switch WordPress to React, replace HubSpot with Calendly",
+        reply_mode: "incremental",
+        in_scope_count: 0, new_item_count: 1, changes_existing_count: 2, removed_count: 1, unclear_count: 0,
+        scope_expansion_detected: true, suggested_reply: "",
+        items: [
+          {
+            id: "s1-plat", requirement_id: "REQ-003", field: "platform_or_stack", field_label: "Platform / stack",
+            classification: "changes_existing", change_category: "modified_requirement", change_label: "Modified",
+            quote: "React", quote_verified: true, previous_requirement: "WordPress", updated_requirement: "React",
+            suggested_response: "Switch platform?",
+          },
+          {
+            id: "s1-rem-int", requirement_id: "REQ-004", field: "integrations", field_label: "Integrations",
+            classification: "changes_existing", change_category: "removed_requirement", change_label: "Removed",
+            quote: "HubSpot", quote_verified: true, previous_requirement: "HubSpot", updated_requirement: null,
+            change_reason: "Client swapped HubSpot for Calendly", suggested_response: "Remove HubSpot?",
+          },
+          {
+            id: "s1-add-int", requirement_id: "REQ-NEW-001", field: "integrations", field_label: "Integrations",
+            classification: "new_item", change_category: "new_requirement", change_label: "Added",
+            quote: "Calendly", quote_verified: true, previous_requirement: null, updated_requirement: "Calendly",
+            suggested_response: "Add Calendly?",
+          },
+        ],
+      },
+      itemDecisions: {
+        "s1-plat": { decision: "approved", updatedAt: "2026-12-15T10:01:00Z" },
+        "s1-rem-int": { decision: "approved", updatedAt: "2026-12-15T10:01:00Z" },
+        "s1-add-int": { decision: "approved", updatedAt: "2026-12-15T10:01:00Z" },
+      },
+    },
+  ];
+
+  const eff = apiMod.applyApprovedScopeChanges(baseBrief, scopeHistory);
+  assert.equal(eff.find((f) => f.field === "platform_or_stack").value, "React");
+  assert.equal(eff.find((f) => f.field === "integrations").value, "Calendly");
+  assert.equal(eff.find((f) => f.field === "budget").value, "$1,500");
+  assert.ok(!eff.find((f) => f.field === "pages_or_scope").value.includes("Pricing"), "Pending Pricing page must not apply");
+  assert.equal(eff.find((f) => f.field === "project_type").value, "SaaS web app");
+});
+
 console.log(`\nALL FRONTEND UNIT TESTS PASSED: ${passed}/${passed}`);

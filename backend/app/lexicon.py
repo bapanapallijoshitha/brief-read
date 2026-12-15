@@ -562,6 +562,27 @@ CONFIRMED_PATTERNS: List[PatternRule] = [
         summary="Feature: API",
     ),
     PatternRule(
+        rule_id="FEAT_SECURITY_EXPLICIT",
+        pattern=r"\b(?:https|ssl(?:\s+certificate)?|two[- ]factor(?:\s+auth(?:entication)?)?|2fa|mfa|oauth\s*2?(?:\.\d)?|sso|single\s+sign[- ]on|gdpr(?:\s+compliant)?|hipaa(?:\s+compliant)?|pci[- ]dss|data\s+encryption|end[- ]to[- ]end\s+encryption|audit\s+logs?)\b",
+        field="features",
+        category="feature",
+        summary="Feature: security / compliance",
+    ),
+    PatternRule(
+        rule_id="A11Y_EXPLICIT",
+        pattern=r"\b(?:wcag(?:\s+\d+(?:\.\d+)?)?(?:\s+a{1,3})?|ada\s+complian(?:t|ce)|screen[- ]reader(?:\s+support)?|keyboard\s+navigation|aria[- ]labeled)\b",
+        field="definition_of_done",
+        category="constraint",
+        summary="Accessibility standard stated",
+    ),
+    PatternRule(
+        rule_id="PERF_METRIC",
+        pattern=r"\b(?:(?:under|below|within|<)\s*\d+(?:\.\d+)?\s*(?:s|sec|secs|seconds?|ms)\b(?:\s+(?:load(?:\s+time)?|response(?:\s+time)?))?|\d[\d,]*\+?\s+concurrent\s+users?|99(?:\.\d+)?%\s+uptime)\b",
+        field="definition_of_done",
+        category="constraint",
+        summary="Performance target stated",
+    ),
+    PatternRule(
         rule_id="FEAT_ECOMMERCE",
         pattern=r"\b(?:e-?commerce|product catalog)\b",
         field="features",
@@ -587,7 +608,7 @@ CONFIRMED_PATTERNS: List[PatternRule] = [
     # Integrations
     PatternRule(
         rule_id="INT_THIRD_PARTY",
-        pattern=r"\b(?:hubspot|salesforce|mailchimp|calendly|zapier|airtable|notion|google sheets|google analytics|crm integration)\b",
+        pattern=r"\b(?:hubspot|salesforce|mailchimp|calendly|google\s+calendar|zoom|twilio|sendgrid|slack|intercom|zendesk|quickbooks|xero|zapier|airtable|notion|google\s+sheets|google\s+analytics|crm\s+integration|erp\s+integration|social\s+media\s+integration|third[- ]party\s+apis?)\b",
         field="integrations",
         category="feature",
         summary="Third-party integration named",
@@ -595,7 +616,7 @@ CONFIRMED_PATTERNS: List[PatternRule] = [
     # Concrete visual style
     PatternRule(
         rule_id="STYLE_CONCRETE",
-        pattern=r"\b(?:brand guidelines|style guide|existing (?:logo|brand colors?|palette)|color palette\s*[:#]?\s*#[0-9a-fA-F]{3,6}|reference (?:sites?|links?)\s*:\s*\S+|https?://\S+|(?:like|similar\s+to)\s+[a-z0-9-]+\.[a-z]{2,}(?:/\S*)?)\b",
+        pattern=r"\b(?:brand\s+guidelines|style\s+guide|existing\s+(?:logo|brand\s+colors?|palette)|(?:using|follow(?:ing)?)\s+(?:our|the)\s+(?:figma|wireframes?|brand\s+kit)|color\s+palette\s*[:#]?\s*#[0-9a-fA-F]{3,6}|reference\s+(?:sites?|links?)\s*:\s*\S+|https?://\S+|(?:like|similar\s+to)\s+[a-z0-9-]+\.[a-z]{2,}(?:/\S*)?)\b",
         field="visual_style",
         category="constraint",
         summary="Concrete style reference or brand guide provided",
@@ -625,7 +646,7 @@ CONFIRMED_PATTERNS: List[PatternRule] = [
     # Explicit budgets
     PatternRule(
         rule_id="BUDGET_CURRENCY",
-        pattern=r"(?:[$€£₹]\s?\d+(?:,\d{3})*(?:\.\d{1,2})?(?:\s?[kKmM])?(?:\s*[-–to]+\s*[$€£₹]?\s?\d+(?:,\d{3})*(?:\.\d{1,2})?(?:\s?[kKmM])?)?|\b(?:rs\.?|inr)\s*\d+(?:,\d{3})*(?:\.\d{1,2})?(?:\s?[kKmM])?\b|\b\d+(?:\.\d+)?\s*(?:thousand|lakh|lakhs|crore|velu)\s*(?:rupees|rupaye|rupaiye|rs\.?|inr|usd|dollars?)?\b|\b\d+(?:,\d{3})*(?:\s?[kK])\s*(?:usd|inr|eur|gbp|rs\.?|dollars?|rupees?)?\b|\b\d+(?:,\d{3})+(?:\s+(?:usd|inr|eur|gbp|rs\.?|dollars?|rupees|rupaye|rupaiye?))\b|\b\d+\s+(?:usd|inr|eur|gbp|rs\.?|dollars?|rupees|rupaye|rupaiye?)\b)",
+        pattern=r"(?:[$€£₹]\s?\d+(?:,\d{3})*(?:\.\d{1,2})?(?:\s?[kKmM])?(?:\s*(?:[-–to]+|\band\b)\s*[$€£₹]?\s?\d+(?:,\d{3})*(?:\.\d{1,2})?(?:\s?[kKmM])?)?|\b(?:rs\.?|inr)\s*\d+(?:,\d{3})*(?:\.\d{1,2})?(?:\s?[kKmM])?\b|\b\d+(?:\.\d+)?\s*(?:thousand|lakh|lakhs|crore|velu)\s*(?:rupees|rupaye|rupaiye|rs\.?|inr|usd|dollars?)?\b|\b\d+(?:,\d{3})*(?:\s?[kK])\s*(?:usd|inr|eur|gbp|rs\.?|dollars?|rupees?)?\b|\b\d+(?:,\d{3})+(?:\s+(?:usd|inr|eur|gbp|rs\.?|dollars?|rupees|rupaye|rupaiye?))\b|\b\d+\s+(?:usd|inr|eur|gbp|rs\.?|dollars?|rupees|rupaye|rupaiye?)\b)",
         field="budget",
         category="budget",
         summary="Explicit budget amount stated",
@@ -723,18 +744,34 @@ VAGUE_LEXICON: List[VagueRule] = [
     ),
     VagueRule(
         rule_id="VAGUE_QUALITY_BENCHMARK",
-        pattern=r"\bhigh[- ]converting\b|\bscalable\b|\bsecure\b|\bresponsive\b",
+        pattern=r"\bhigh[- ]converting\b|\bresponsive\b",
         field="definition_of_done",
         category="constraint",
         note="Quality requirement stated broadly without measurable acceptance criteria.",
         question_tpl="What specific criteria or benchmarks define \"{quote}\" for your launch?",
     ),
     VagueRule(
-        rule_id="VAGUE_PERFORMANCE",
-        pattern=r"\b(?:(?:support|handle|scale\s+for)(?:s|ing)?\s+(?:many|lots\s+of|thousands\s+of|hundreds\s+of|heavy|high|concurrent)\s+users?|many\s+concurrent\s+users?|high\s+(?:traffic|concurrency|load)|(?:very|super|really|extremely|ultra)\s+fast|fast\s+(?:loading|load\s+times?|performance|speed|response(?:\s+times?)?)|loads?\s+(?:very\s+)?(?:fast|quickly)|(?:must|should|needs?\s+to)\s+be\s+(?:very\s+)?fast|high[- ]speed)\b",
+        rule_id="VAGUE_SECURITY",
+        pattern=r"\b(?:bank[- ]grade\s+security|fully\s+secure|very\s+secure|secure|data\s+security)\b",
+        field="features",
+        category="feature",
+        note="Security expectation stated broadly without concrete controls or compliance scope.",
+        question_tpl="You mentioned \"{quote}\" — which specific security measures are required (such as HTTPS, role-based access, 2FA, or GDPR/compliance checks)?",
+    ),
+    VagueRule(
+        rule_id="VAGUE_ACCESSIBILITY",
+        pattern=r"\b(?:accessibility|a11y|fully\s+accessible|accessible)\b",
         field="definition_of_done",
         category="constraint",
-        note="Performance and traffic requirement stated without measurable metrics (not a delivery deadline).",
+        note="Accessibility expectation stated without a concrete WCAG level or testing scope.",
+        question_tpl="You mentioned \"{quote}\" — should the build meet a specific standard like WCAG 2.1 AA with keyboard and screen-reader checks?",
+    ),
+    VagueRule(
+        rule_id="VAGUE_PERFORMANCE",
+        pattern=r"\b(?:(?:support|handle|scale\s+for)(?:s|ing)?\s+(?:many|lots\s+of|thousands\s+of|millions\s+of|hundreds\s+of|heavy|high|concurrent)\s+users?|many\s+concurrent\s+users?|high\s+(?:traffic|concurrency|load|scalability)|scalable|scalability|low\s+latency|(?:very|super|really|extremely|ultra)\s+fast|fast\s+(?:loading|load\s+times?|performance|speed|response(?:\s+times?)?)|loads?\s+(?:very\s+)?(?:fast|quickly)|(?:must|should|needs?\s+to)\s+be\s+(?:very\s+)?fast|high[- ]speed)\b",
+        field="definition_of_done",
+        category="constraint",
+        note="Performance and scalability requirement stated without measurable metrics (not a delivery deadline).",
         question_tpl="Your brief mentions performance goals ({quote}) — how many peak concurrent users should the site support, and what target page-load or response time (in seconds) is required?",
     ),
     VagueRule(
@@ -789,7 +826,7 @@ VAGUE_LEXICON: List[VagueRule] = [
     ),
     VagueRule(
         rule_id="VAGUE_BUDGET",
-        pattern=r"\blow budget\b|\btight budget\b|\bcheap(?:ly)?\b|\baffordable\b|\breasonable (?:price|rate|budget)\b|\bbudget[- ]friendly\b|\bflexible budget\b|\bgood price\b|\bcheap rate\b|\bbudget\s+(?:is|seems|can\s+be)\s+(flexible|open|negotiable|tbd|unspecified)\b",
+        pattern=r"\blow budget\b|\btight budget\b|\bcheap(?:ly)?\b|\baffordable\b|\breasonable (?:price|rate|budget)\b|\bbudget[- ]friendly\b|\bflexible budget\b|\bgood price\b|\bcheap rate\b|\bbudget\s+(?:is|seems|can\s+be)\s+(flexible|open|negotiable|tbd|unspecified|to\s+be\s+decided)\b|\bhaven't\s+finalized\s+(?:the\s+)?budget\b|\bnot\s+finalized\s+(?:the\s+)?budget\b",
         field="budget",
         category="budget",
         note="Non-numeric budget phrasing without an actual range.",
@@ -884,7 +921,17 @@ RED_FLAG_LEXICON: List[RedFlagRule] = [
 ]
 
 UNCERTAINTY_CUES_RE = re.compile(
-    r"\b(?:not\s+(?:yet\s+)?(?:sure|certain|decided)\s+(?:whether|if|about)|unsure\s+(?:whether|if|about)|not\s+sure\s+if|don't\s+know\s+(?:whether|if|yet)|haven't\s+decided\s+(?:whether|if|yet|on)|undecided\s+(?:whether|if|on|about)|still\s+(?:deciding|unsure|figuring\s+out)\s+(?:whether|if|about)|maybe\s+or\s+maybe\s+not)\b",
+    r"\b(?:not\s+(?:yet\s+)?(?:sure|certain|decided)\s+(?:whether|if|about)|unsure\s+(?:whether|if|about)|not\s+sure\s+if|don't\s+know\s+(?:whether|if|yet)|haven't\s+decided\s+(?:whether|if|yet|on)|undecided\s+(?:whether|if|on|about)|still\s+(?:deciding|unsure|figuring\s+out)\s*(?:whether|if|about|on)?|yet\s+to\s+decide|may\s+or\s+may\s+not)\b",
+    re.IGNORECASE,
+)
+
+NON_EXCLUSION_NEG_RE = re.compile(
+    r"\b(?:no\s+(?:later|more|less|fewer)\s+than|not\s+(?:more|later|less|fewer|exceeding)\s+than|not\s+(?:only|just)|nothing\s+more\s+than)\b",
+    re.IGNORECASE,
+)
+
+TRAILING_NEGATION_RE = re.compile(
+    r"\b(?:is|are|was|were)?\s*(?:no\s+longer\s+(?:needed|required)|not\s+(?:needed|required)|isn't\s+(?:needed|required)|aren't\s+(?:needed|required)|can\s+be\s+(?:skipped|dropped|removed|excluded|left\s+out)|to\s+be\s+(?:skipped|dropped|removed|excluded|left\s+out))\b",
     re.IGNORECASE,
 )
 

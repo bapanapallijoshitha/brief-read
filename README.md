@@ -90,10 +90,10 @@ When `GROQ_API_KEY` and `GEMINI_API_KEY` are unset, `LLM_ENABLED=false`, *"Do no
 ## Running Tests & Build
 
 ```bash
-# Backend pytest suite (71 tests, offline + mocked Groq/Gemini)
+# Backend pytest suite (79 tests, offline + mocked Groq/Gemini)
 backend/.venv/Scripts/python.exe -m pytest backend/tests -v
 
-# Frontend unit tests (12 tests covering storage, export/import, approvals, Markdown, samples)
+# Frontend unit tests (14 tests covering storage, export/import, approvals, scope tracking, Markdown, samples)
 node tests/frontend/run_unit_tests.mjs
 
 # TypeScript check & production Vite bundle

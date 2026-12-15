@@ -43,6 +43,24 @@ _PAGE_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 
+_TRAILING_REMOVAL_SUFFIX_RE = re.compile(
+    r"^\s*(?:is|are|was|were)?\s*(?:no\s+longer\s+(?:needed|required)|not\s+(?:needed|required)|isn't\s+(?:needed|required)|aren't\s+(?:needed|required)|can\s+be\s+(?:removed|dropped|skipped|excluded|omitted|left\s+out)|to\s+be\s+(?:removed|dropped|skipped|excluded|omitted|left\s+out)|is\s+out\s+of\s+scope)\b",
+    re.IGNORECASE,
+)
+
+_TRANSITION_FROM_TO_RE = re.compile(
+    r"\b(?:from|moved\s+from|changed\s+from|switch(?:ed|ing)?\s+from|updat(?:e|ed)\s+from)\s+([^:.,;\n]{2,35}?)\s+\bto\b\s+([^:.,;\n]{2,35})",
+    re.IGNORECASE,
+)
+_TRANSITION_REPLACE_WITH_RE = re.compile(
+    r"\b(?:replace|swap|switch|trade)\s+([^:.,;\n]{2,35}?)\s+\b(?:with|for|to)\b\s+([^:.,;\n]{2,35})",
+    re.IGNORECASE,
+)
+_TRANSITION_INSTEAD_OF_RE = re.compile(
+    r"([^:.,;\n]{2,35}?)\s+\binstead\s+of\b\s+([^:.,;\n]{2,35})",
+    re.IGNORECASE,
+)
+
 _WEBSITE_FAMILY_CUES = (
     "website",
     "site",
@@ -54,12 +72,90 @@ _WEBSITE_FAMILY_CUES = (
     "web shop",
     "landing page",
     "web app",
+    "web application",
     "portal",
+    "mobile app",
+    "app",
+)
+
+_ANAPHORIC_PROJECT_REFS = (
+    "website",
+    "site",
+    "web site",
+    "the website",
+    "the site",
+    "this website",
+    "this site",
+    "web app",
+    "the web app",
+    "the portal",
+    "the store",
+    "the platform",
+    "mobile app",
+    "the mobile app",
 )
 
 
+def _removal_suffix_window(full_msg: str, span_end: int) -> str:
+    raw = full_msg[span_end : min(len(full_msg), span_end + 36)]
+    return re.split(r"[:.;,\n]", raw)[0]
+
+
+def _apply_reply_transitions(norm_msg: str, items: List[ReviewItem]) -> None:
+    """
+    Reconcile explicit within-reply transitions ('from X to Y', 'replace X with Y', 'Y instead of X')
+    so the replaced old value does not generate bogus Unchanged entries or self-contradictions.
+    """
+    multi_fields = {"features", "integrations", "pages_or_scope"}
+    msg_start_offset_spans: List[Tuple[int, int, int, int, bool]] = []
+    # Tuple: (old_start, old_end, new_start, new_end, is_swap_or_replace)
+    for rx, swap_flag in (
+        (_TRANSITION_FROM_TO_RE, False),
+        (_TRANSITION_REPLACE_WITH_RE, True),
+        (_TRANSITION_INSTEAD_OF_RE, True),
+    ):
+        for m in rx.finditer(norm_msg):
+            if rx is _TRANSITION_INSTEAD_OF_RE:
+                n_s, n_e = m.span(1)
+                o_s, o_e = m.span(2)
+            else:
+                o_s, o_e = m.span(1)
+                n_s, n_e = m.span(2)
+            msg_start_offset_spans.append((o_s, o_e, n_s, n_e, swap_flag))
+
+    for o_s, o_e, n_s, n_e, swap_flag in msg_start_offset_spans:
+        old_items = [
+            it
+            for it in items
+            if it.quote_span is not None
+            and it.superseded_by is None
+            and not (it.quote_span.end <= o_s or o_e <= it.quote_span.start)
+        ]
+        new_items = [
+            it
+            for it in items
+            if it.quote_span is not None
+            and it.superseded_by is None
+            and not (it.quote_span.end <= n_s or n_e <= it.quote_span.start)
+        ]
+        for old_it in old_items:
+            partner = next(
+                (nw for nw in new_items if nw.id != old_it.id and nw.field == old_it.field),
+                None,
+            )
+            if partner is None:
+                continue
+            if swap_flag and old_it.field in multi_fields:
+                old_it.negation_detected = True
+                old_it.status = "unclear"
+                old_it.reason_code = "negated"
+                old_it.needs_user_check = True
+            else:
+                old_it.superseded_by = partner.id
+
+
 _EXPLICIT_REMOVAL_CLAUSE_RE = re.compile(
-    r"\b(?:no\s+longer\s+need|remove|drop|delete|omit|cancel|cut|exclude)\b",
+    r"\b(?:no\s+longer\s+need|remove|drop|delete|omit|cancel|cut|exclude|replace|swap|instead\s+of|out\s+of\s+scope)\b",
     re.IGNORECASE,
 )
 
@@ -69,7 +165,7 @@ def _removal_prefix_window(full_msg: str, span_start: int) -> str:
     raw = full_msg[max(0, span_start - 40) : span_start]
     # Stop at the latest clause/sentence separator or transition to an additive/keep action
     parts = re.split(
-        r"[.;,\n]|\b(?:and|plus|then|also)\s+(?:add|include|keep|want|need)\b",
+        r"[:.;,\n]|\b(?:and|plus|then|also)\s+(?:add|include|keep|want|need)\b",
         raw,
         flags=re.IGNORECASE,
     )
@@ -103,7 +199,7 @@ def _matches_multi_value_item(quote: str, existing: BriefField) -> bool:
         part_clean = re.sub(r"^\[[^\]]+\]\s*", "", part).strip()
         if part_clean:
             candidates.append(part_clean)
-    if existing.field == "project_type" and q_norm in ("website", "site", "web site", "the website", "the site"):
+    if existing.field == "project_type" and q_norm in _ANAPHORIC_PROJECT_REFS:
         for cand in candidates:
             c_norm = _norm_phrase(cand)
             if any(cue in c_norm for cue in _WEBSITE_FAMILY_CUES):
@@ -224,7 +320,12 @@ def _classify_extracted_item(
     meta = FIELD_META[item.field]
     change_reason = _extract_change_reason(full_msg)
     prefix_window = _removal_prefix_window(full_msg, item.quote_span.start) if full_msg and item.quote_span else ""
-    is_removed = bool(item.negation_detected or _REMOVAL_PREFIX_RE.search(prefix_window))
+    suffix_window = _removal_suffix_window(full_msg, item.quote_span.end) if full_msg and item.quote_span else ""
+    is_removed = bool(
+        item.negation_detected
+        or _REMOVAL_PREFIX_RE.search(prefix_window)
+        or _TRAILING_REMOVAL_SUFFIX_RE.search(suffix_window)
+    )
 
     if item.status in ("unclear", "assumption") or is_removed or item.needs_user_check:
         classification: ScopeClassification = "unclear"
@@ -239,7 +340,7 @@ def _classify_extracted_item(
                 existing
                 and (
                     item.field == "pages_or_scope"
-                    or _EXPLICIT_REMOVAL_CLAUSE_RE.search(f"{prefix_window} {quote}")
+                    or _EXPLICIT_REMOVAL_CLAUSE_RE.search(f"{prefix_window} {quote} {suffix_window}")
                 )
                 and not (item.field == "features" and quote.lower().startswith("drop "))
             )
@@ -476,6 +577,12 @@ def _classify_extracted_item(
                     suggested_response=f'This matches the agreed {meta.label.lower()} ("{existing.value}"). No scope change needed.',
                     reason_code=item.reason_code,
                 )
+            new_only_pages = [p for p in quote_pages if p not in existing_pages]
+            added_desc = (
+                ", ".join(f"{p.title()} page" for p in new_only_pages)
+                if new_only_pages and len(new_only_pages) < len(quote_pages)
+                else quote
+            )
             return ScopeCheckItem(
                 id=f"scp-{item.id}",
                 requirement_id=req_id,
@@ -491,10 +598,10 @@ def _classify_extracted_item(
                 related_brief_field=existing.label,
                 related_existing_value=existing.value,
                 previous_requirement=None,
-                updated_requirement=quote,
-                exact_change=f'Added new deliverable "{quote}" (not in baseline "{existing.value}")',
+                updated_requirement=added_desc,
+                exact_change=f'Added new deliverable "{added_desc}" (not in baseline "{existing.value}")',
                 change_reason=change_reason,
-                deliverable_impact=f'Adds new page deliverable "{quote}" alongside "{existing.value}".',
+                deliverable_impact=f'Adds new page deliverable "{added_desc}" alongside "{existing.value}".',
                 potential_risks=[
                     "Expands page deliverables beyond approved baseline.",
                     "Unbudgeted design, copy layout, and QA effort if absorbed without re-quoting.",
@@ -650,6 +757,87 @@ def _find_missing_baseline_removals_for_replace(
                             suggested_response=f'Your new message did not mention "{part_clean}". Should we remove it from the scope?',
                         )
                     )
+        elif field == "pages_or_scope":
+            baseline_pages = _extract_named_page_tokens(bf.value or "")
+            if len(baseline_pages) >= 2:
+                new_page_tokens = set()
+                for nq in classified_quotes_by_field.get("pages_or_scope", []):
+                    new_page_tokens.update(_extract_named_page_tokens(nq))
+                for bp_idx, bp in enumerate(baseline_pages, start=1):
+                    bp_display = {
+                        "project": "Projects",
+                        "service": "Services",
+                        "product": "Products",
+                        "testimonial": "Testimonials",
+                    }.get(bp, bp.title())
+                    if bp not in new_page_tokens:
+                        bp_label = f"{bp_display} page"
+                        req_id = _resolve_baseline_req_id("pages_or_scope", bp_label, baseline_requirements, used_req_ids, new_counter)
+                        removed_items.append(
+                            ScopeCheckItem(
+                                id=f"scp-rem-page-{bp_idx}",
+                                requirement_id=req_id,
+                                field="pages_or_scope",
+                                field_label=meta.label,
+                                classification="changes_existing",
+                                change_category="removed_requirement",
+                                change_label="Removed",
+                                quote=bp_label,
+                                quote_span=QuoteSpan(start=0, end=0, source="request", text=bp_label),
+                                quote_verified=False,
+                                needs_review=True,
+                                related_brief_field=bf.label,
+                                related_existing_value=bf.value,
+                                previous_requirement=bp_label,
+                                updated_requirement=None,
+                                exact_change=f'Omitted in full replacement scope (needs your review): "{bp_label}"',
+                                deliverable_impact=f'Baseline page "{bp_label}" is absent from replacement message.',
+                                potential_risks=[
+                                    "Unintentional omission in replacement message could drop agreed page deliverable.",
+                                ],
+                                recommended_action=f'Needs your review: confirm whether to drop "{bp_label}" or restore it.',
+                                approval_status="pending_approval",
+                                suggested_cost_impact="Estimated impact (estimate): may reduce effort slightly if confirmed removed (estimate).",
+                                suggested_timeline_impact="Estimated impact (estimate): may shorten schedule slightly once removal is approved (estimate).",
+                                affected_tasks=[f"Confirm removal of {bp_label} with client"],
+                                suggested_response=f'Your replacement scope omitted "{bp_label}". Should we keep or remove it?',
+                            )
+                        )
+                continue
+            if field not in classified_fields:
+                val = (bf.value or "").strip()
+                if val:
+                    req_id = _resolve_baseline_req_id(field, val, baseline_requirements, used_req_ids, new_counter)
+                    removed_items.append(
+                        ScopeCheckItem(
+                            id=f"scp-rem-{field}",
+                            requirement_id=req_id,
+                            field=field,  # type: ignore[arg-type]
+                            field_label=meta.label,
+                            classification="changes_existing",
+                            change_category="removed_requirement",
+                            change_label="Removed",
+                            quote=val,
+                            quote_span=QuoteSpan(start=0, end=0, source="request", text=val),
+                            quote_verified=False,
+                            needs_review=True,
+                            related_brief_field=bf.label,
+                            related_existing_value=val,
+                            previous_requirement=val,
+                            updated_requirement=None,
+                            exact_change=f'Omitted in full replacement scope (needs your review): "{val}"',
+                            deliverable_impact=f'Baseline {meta.label.lower()} ("{val}") is missing from replacement scope.',
+                            potential_risks=[
+                                "Missing from replacement scope — needs your review before dropping from brief.",
+                            ],
+                            recommended_action=f'Needs your review: confirm whether "{val}" is intentionally removed.',
+                            approval_status="pending_approval",
+                            suggested_cost_impact="Estimated impact (estimate): effort/cost may change if removed (estimate).",
+                            suggested_timeline_impact="Estimated impact (estimate): milestone schedule may shift if removed (estimate).",
+                            affected_tasks=[f"Confirm removal of {meta.label.lower()} ({val})"],
+                            suggested_response=f'Your replacement scope omitted {meta.label.lower()} ("{val}"). Should we keep or remove it?',
+                        )
+                    )
         elif field not in classified_fields:
             val = (bf.value or "").strip()
             if not val:
@@ -735,7 +923,8 @@ def run_scope_check(payload: ScopeCheckRequest) -> ScopeCheckResponse:
         extra_idx += 1
         q_txt = norm_msg[s:e]
         prefix = _removal_prefix_window(norm_msg, s)
-        neg = bool(_REMOVAL_PREFIX_RE.search(prefix))
+        suffix = _removal_suffix_window(norm_msg, e)
+        neg = bool(_REMOVAL_PREFIX_RE.search(prefix) or _TRAILING_REMOVAL_SUFFIX_RE.search(suffix))
         extracted_items.append(
             ReviewItem(
                 id=f"scp-page-{extra_idx}",
@@ -761,7 +950,8 @@ def run_scope_check(payload: ScopeCheckRequest) -> ScopeCheckResponse:
             extra_idx += 1
             q_txt = norm_msg[s:e]
             prefix = _removal_prefix_window(norm_msg, s)
-            neg = bool(_REMOVAL_PREFIX_RE.search(prefix))
+            suffix = _removal_suffix_window(norm_msg, e)
+            neg = bool(_REMOVAL_PREFIX_RE.search(prefix) or _TRAILING_REMOVAL_SUFFIX_RE.search(suffix))
             extracted_items.append(
                 ReviewItem(
                     id=f"scp-page-{extra_idx}",
@@ -779,6 +969,36 @@ def run_scope_check(payload: ScopeCheckRequest) -> ScopeCheckResponse:
                     needs_user_check=neg,
                 )
             )
+        # Also catch trailing passive removals of named baseline pages without the word "page" (e.g. "Contact is no longer needed")
+        for bp in baseline_named_pages:
+            bp_rx = re.compile(rf"\b({re.escape(bp)}s?)\b(?=\s+(?:is|are|was|were|can|to)\b)", re.IGNORECASE)
+            for m in bp_rx.finditer(norm_msg):
+                s, e = m.span(1)
+                if any(it.quote_span and not (e <= it.quote_span.start or it.quote_span.end <= s) for it in extracted_items if it.status != "missing"):
+                    continue
+                suffix = _removal_suffix_window(norm_msg, e)
+                if _TRAILING_REMOVAL_SUFFIX_RE.search(suffix):
+                    extra_idx += 1
+                    q_txt = norm_msg[s:e]
+                    extracted_items.append(
+                        ReviewItem(
+                            id=f"scp-page-{extra_idx}",
+                            category="deliverable",
+                            field="pages_or_scope",
+                            field_label=FIELD_META["pages_or_scope"].label,
+                            status="unclear",
+                            summary=f"Page deliverable removal: {q_txt}",
+                            quote=q_txt,
+                            quote_span=QuoteSpan(start=s, end=e, source="reply", text=q_txt),
+                            detected_by="rules",
+                            source="rules",
+                            reason_code="negated",
+                            negation_detected=True,
+                            needs_user_check=True,
+                        )
+                    )
+
+    _apply_reply_transitions(norm_msg, extracted_items)
 
     conflicts_in_reply = detect_conflicts(
         [it for it in extracted_items if it.superseded_by is None]

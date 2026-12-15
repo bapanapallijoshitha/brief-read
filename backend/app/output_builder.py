@@ -504,6 +504,26 @@ def build_questions(
                         )
                     else:
                         q_text = _tailored_vague_question(f'"{q_quote}"', it.field, it.rule_id)
+                else:
+                    q_text = _tailored_vague_question(f'"{q_quote}"', it.field, it.rule_id)
+            elif it.field == "visual_style":
+                style_peers = [
+                    p
+                    for p in unclear_items
+                    if p.field == "visual_style" and p.quote and p.id != it.id and not p.negation_detected
+                ]
+                if style_peers:
+                    style_quotes = [it.quote]
+                    for sp in style_peers[:2]:
+                        if sp.quote and sp.quote.lower() not in {sq.lower() for sq in style_quotes}:
+                            style_quotes.append(sp.quote)
+                    if len(style_quotes) > 1:
+                        joined_styles = " / ".join(style_quotes)
+                        q_text = f'Could you share 1 or 2 examples that show what "{joined_styles}" means visually for your brand?'
+                    else:
+                        q_text = _tailored_vague_question(q_quote, it.field, it.rule_id)
+                else:
+                    q_text = _tailored_vague_question(q_quote, it.field, it.rule_id)
             else:
                 q_text = _tailored_vague_question(q_quote, it.field, it.rule_id)
         else:

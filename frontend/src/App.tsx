@@ -960,6 +960,10 @@ export default function App() {
               });
               if (controller.signal.aborted) return;
               setScopeCheckResult(scRes);
+              if (scRes.changes_existing_count > 0 || (scRes.removed_count ?? 0) > 0) {
+                // Keep confirmed baseline values until client approves modifications/removals in the Scope tab.
+                setEditableBrief(baselineBrief);
+              }
               const nowIso = new Date().toISOString();
               const initialDecisions: Record<string, { decision: ScopeItemDecision; updatedAt: string }> = {};
               for (const sc of scRes.items || []) {
@@ -1663,6 +1667,17 @@ export default function App() {
     );
     if (changed) showToast(`Scope change marked ${decision}`);
   }
+
+  useEffect(() => {
+    if (!analysis || !scopeChanges.some((e) => (e.decisionLog?.length ?? 0) > 0)) return;
+    recordBriefVersion(
+      "working (scope decisions)",
+      (effectiveReadiness ?? analysis.readiness).score,
+      effectiveBrief
+    );
+    // Only record a working snapshot when scope decisions actually change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeChanges]);
 
   function handleExportMarkdown() {
     if (!analysis) return;

@@ -1214,7 +1214,7 @@ textarea {
 /* Example Picker inside empty state */
 .example-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
   gap: var(--sp-2);
   margin-top: var(--sp-3);
   text-align: left;
@@ -1649,7 +1649,7 @@ textarea {
 
 .reply-mode-group {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
   gap: var(--sp-2);
   margin: var(--sp-2) 0;
 }
@@ -1901,7 +1901,7 @@ textarea {
 
 .project-cards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr));
   gap: var(--sp-3);
   margin-top: var(--sp-4);
 }

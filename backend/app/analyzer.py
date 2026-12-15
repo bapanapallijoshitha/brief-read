@@ -99,20 +99,32 @@ def _spans_overlap(a: Optional[QuoteSpan], b: Optional[QuoteSpan]) -> bool:
 
 
 _FEATURE_OVERRIDE_RE = re.compile(
-    r"\b(?:online\s+payment|payments?|checkout|shopping\s+cart|cart|booking|appointment|login|sign[- ]?up|mobile\s+support|admin\s+dashboard)\b",
+    r"\b(?:online\s+payment|payments?|checkout|shopping\s+cart|cart|booking|appointment|login|sign[- ]?up|mobile\s+support|admin\s+dashboard|2fa|mfa|oauth|sso|https|ssl|gdpr|hipaa|encryption)\b",
     re.IGNORECASE,
 )
 _PERF_OVERRIDE_RE = re.compile(
-    r"\b(?:(?:very|super|really|extremely|ultra)\s+fast|fast\s+(?:loading|load\s+times?|performance|speed|response)|(?:many|lots\s+of|concurrent)\s+users?|high\s+(?:traffic|concurrency|load))\b",
+    r"\b(?:(?:very|super|really|extremely|ultra)\s+fast|fast\s+(?:loading|load\s+times?|performance|speed|response)|(?:many|lots\s+of|concurrent)\s+users?|high\s+(?:traffic|concurrency|load|scalability)|scalable|scalability|low\s+latency)\b",
+    re.IGNORECASE,
+)
+_A11Y_OVERRIDE_RE = re.compile(
+    r"\b(?:wcag|ada\s+complian|screen[- ]reader|keyboard\s+navigation|accessibility|a11y)\b",
+    re.IGNORECASE,
+)
+_ASSET_OVERRIDE_RE = re.compile(
+    r"\b(?:client[- ]provided|client[- ]supplied|we\s+will\s+(?:provide|supply|send)|clinic\s+will\s+(?:provide|supply|send)|provided\s+by\s+(?:client|us|me|the\s+client))\b",
     re.IGNORECASE,
 )
 
 
 def _coerce_llm_misclassified_field(quote: str, field: FieldName, category: Category) -> Tuple[FieldName, Category]:
-    """Prevent common LLM field misclassifications (e.g. online payment -> visual_style, very fast -> deadline)."""
+    """Prevent common LLM field misclassifications across features, performance, accessibility, and ownership."""
+    if field in ("project_type", "visual_style") and _ASSET_OVERRIDE_RE.search(quote):
+        return "content_owner", "responsibility"
     if field == "visual_style" and _FEATURE_OVERRIDE_RE.search(quote):
         return "features", "feature"
-    if field in ("deadline", "features", "pages_or_scope") and _PERF_OVERRIDE_RE.search(quote):
+    if field in ("deadline", "features", "pages_or_scope", "visual_style") and (
+        _PERF_OVERRIDE_RE.search(quote) or _A11Y_OVERRIDE_RE.search(quote)
+    ):
         return "definition_of_done", "constraint"
     return field, category
 
@@ -135,12 +147,23 @@ def _merge_rule_and_llm_items(
             existing = merged[matched_idx]
             existing.detected_by = "both"
             existing.source = "both"
+            if existing.superseded_by is not None or existing.resolved_by_reply:
+                continue
             if existing.status == llm_it.status:
                 existing.confidence = (
                     "check"
                     if (existing.negation_detected or existing.reason_code in ("negated", "hedged"))
                     else "high"
                 )
+            elif existing.reason_code in ("hedged", "negated"):
+                # Never allow LLM to override explicit deterministic uncertainty or exclusion into Confirmed
+                rule_status = existing.status
+                existing.disagreement = True
+                existing.needs_user_check = True
+                existing.status = "unclear"
+                existing.confidence = "check"
+                extra = f" Rules detected {existing.reason_code}; model said {llm_it.status}."
+                existing.note = f"{existing.note or ''}{extra}".strip()
             else:
                 # Rule engine and LLM disagree on confirmed vs unclear — flag for human review (no model prose)
                 rule_status = existing.status
@@ -152,6 +175,14 @@ def _merge_rule_and_llm_items(
                 extra = f" Rules said {rule_status}; model said {llm_it.status}."
                 existing.note = f"{existing.note or ''}{extra}".strip()
         else:
+            # Never resurrect retracted/superseded clauses or invent project deliverables from background context
+            overlaps_superseded_or_context = any(
+                (existing.superseded_by is not None or existing.resolved_by_reply or existing.is_context)
+                and _spans_overlap(existing.quote_span, llm_it.quote_span)
+                for existing in merged
+            )
+            if overlaps_superseded_or_context:
+                continue
             # Suppress misclassified LLM overlap when a specific deterministic rule owns that span
             conflicting_rule_owner = any(
                 existing.field != llm_it.field
@@ -160,8 +191,8 @@ def _merge_rule_and_llm_items(
                 and _spans_overlap(existing.quote_span, llm_it.quote_span)
                 and (
                     (existing.field == "features" and llm_it.field == "visual_style")
-                    or (existing.field == "definition_of_done" and llm_it.field == "deadline")
-                    or (existing.field == "content_owner" and llm_it.field == "project_type")
+                    or (existing.field == "definition_of_done" and llm_it.field in ("deadline", "features"))
+                    or (existing.field == "content_owner" and llm_it.field in ("project_type", "visual_style"))
                 )
                 for existing in merged
             )

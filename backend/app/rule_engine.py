@@ -9,8 +9,10 @@ from .lexicon import (
     FIELD_META,
     HEDGING_CUES_RE,
     NEGATION_CUES_RE,
+    NON_EXCLUSION_NEG_RE,
     RED_FLAG_LEXICON,
     SPAM_LEXICON,
+    TRAILING_NEGATION_RE,
     UNCERTAINTY_CUES_RE,
     VAGUE_LEXICON,
     features_share_concept,
@@ -50,7 +52,7 @@ _TRAILING_HEDGE_RE = re.compile(
     re.IGNORECASE,
 )
 
-_CLAUSE_SEPS = (".", "!", "?", ";", "\n", ",", "\u2014", "\u2013")
+_CLAUSE_SEPS = (".", "!", "?", ";", ":", "\n", ",", "\u2014", "\u2013")
 _SENTENCE_SEPS = (".", "!", "?", ";", "\n")
 
 
@@ -173,18 +175,29 @@ def _find_uncertainty_cue(text: str, match_start: int, match_end: int) -> Option
     return None
 
 
-def _find_negation_cue(text: str, match_start: int) -> Optional[str]:
-    c_start, _ = _clause_bounds(text, match_start, match_start)
+def _find_negation_cue(text: str, match_start: int, match_end: Optional[int] = None) -> Optional[str]:
+    c_start, c_end = _clause_bounds(text, match_start, match_end if match_end is not None else match_start)
     window_start = max(c_start, match_start - 45)
     prefix = text[window_start:match_start]
-    m = NEGATION_CUES_RE.search(prefix)
-    return m.group(0) if m else None
+    # Ignore quantitative upper/lower bounds like "no later than", "no more than", "not less than"
+    masked_prefix = NON_EXCLUSION_NEG_RE.sub(lambda m: " " * len(m.group(0)), prefix)
+    m = NEGATION_CUES_RE.search(masked_prefix)
+    if m:
+        return m.group(0)
+    if match_end is not None:
+        suffix = text[match_end : min(c_end, match_end + 35)]
+        m_suf = TRAILING_NEGATION_RE.search(suffix)
+        if m_suf:
+            return m_suf.group(0).strip()
+    return None
 
 
 def _find_hedging_cue(text: str, match_start: int, match_end: int) -> Optional[str]:
     c_start, c_end = _clause_bounds(text, match_start, match_end)
     prefix = text[max(c_start, match_start - 45) : match_start]
-    m_pre = HEDGING_CUES_RE.search(prefix)
+    # Mask idioms like "no later than" so 'later' inside a quantitative deadline bound does not hedge it
+    masked_prefix = NON_EXCLUSION_NEG_RE.sub(lambda m: " " * len(m.group(0)), prefix)
+    m_pre = HEDGING_CUES_RE.search(masked_prefix)
     if m_pre:
         return m_pre.group(0)
     suffix = text[match_end : min(c_end, match_end + 35)]
@@ -378,6 +391,12 @@ def _run_rule_engine_on_source_with_cues(
                 )
                 if m_to:
                     start = start + m_to.start(1)
+            elif rule.rule_id == "BUDGET_CURRENCY":
+                pre_from = scan_text[max(0, start - 10) : start]
+                if re.search(r"\bfrom\s+$", pre_from, re.IGNORECASE):
+                    m_bud_to = re.search(r"\s+\bto\b\s+(.+)$", scan_text[start:end], re.IGNORECASE)
+                    if m_bud_to:
+                        start = start + m_bud_to.start(1)
             if _inside_any_span(start, end, context_spans) and rule.field in (
                 "project_type",
                 "features",
@@ -388,7 +407,7 @@ def _run_rule_engine_on_source_with_cues(
                 continue
 
             uncertain_cue = _find_uncertainty_cue(scan_text, start, end)
-            neg_cue = None if uncertain_cue else _find_negation_cue(scan_text, start)
+            neg_cue = None if uncertain_cue else _find_negation_cue(scan_text, start, end)
             hedge_cue = uncertain_cue or (None if neg_cue else _find_hedging_cue(scan_text, start, end))
             if neg_cue:
                 start, end = _expand_negated_quote(scan_text, start, end)
@@ -416,6 +435,14 @@ def _run_rule_engine_on_source_with_cues(
                 c_s, c_e = _clause_bounds(scan_text, start, end)
                 if re.search(r"\b(?:provide|provides|provided|supply|send|share|have|our|own|existing|client[- ]provided)\b", scan_text[c_s:end], re.IGNORECASE):
                     continue
+            # Suppress PT_UI_DESIGN when client says they already supply/have their own wireframes/Figma reference
+            if rule.rule_id == "PT_UI_DESIGN" and any(
+                it.rule_id == "STYLE_CONCRETE"
+                and it.quote_span is not None
+                and not (end <= it.quote_span.start or it.quote_span.end <= start)
+                for it in items
+            ):
+                continue
             # Do not emit a duplicate feature item (e.g. 'blog') inside a named page deliverable ('Blog page')
             if rule.rule_id == "FEAT_BLOG" and any(
                 it.field == "pages_or_scope"
@@ -603,7 +630,9 @@ def _run_rule_engine_on_source_with_cues(
             counter += 1
             quote = text[start:end]
             meta = FIELD_META[rule.field]
-            neg_cue = _find_negation_cue(scan_text, start)
+            uncertain_cue = _find_uncertainty_cue(scan_text, start, end)
+            neg_cue = None if uncertain_cue else _find_negation_cue(scan_text, start, end)
+            hedge_cue = uncertain_cue or (None if neg_cue else _find_hedging_cue(scan_text, start, end))
             negated = bool(neg_cue)
             sp_name, turn_idx, is_q = prep.speaker_for_span(start, end)
             v_id = f"{id_prefix}-v-{counter}"
@@ -628,10 +657,10 @@ def _run_rule_engine_on_source_with_cues(
                     detected_by="rules",
                     note=rule.note,
                     negation_detected=negated,
-                    needs_user_check=negated,
+                    needs_user_check=negated or bool(uncertain_cue or hedge_cue),
                     rule_id=rule.rule_id,
-                    reason_code="negated" if negated else rule.reason_code,
-                    cue_word=neg_cue or quote,
+                    reason_code="negated" if negated else ("hedged" if (uncertain_cue or hedge_cue) else rule.reason_code),
+                    cue_word=neg_cue or hedge_cue or quote,
                     confidence="check" if negated else "medium",
                     normalized_unit="unresolved_date" if rule.field == "deadline" else None,
                     normalized_display="date not resolved" if rule.field == "deadline" else None,

@@ -3889,6 +3889,131 @@ def test_round3_fix_llm_coercion_performance_and_portfolio_scope(monkeypatch):
     assert any(it["change_label"] == "Added" and it["field"] == "pages_or_scope" and it["quote"].lower() == "pricing" for it in b_items)
 
 
+def test_general_categories_security_a11y_integrations_pricing_and_non_exclusion_idioms():
+    msg = (
+        "We run a local healthcare clinic. Build a customer portal with HTTPS, 2FA, GDPR compliance, "
+        "WCAG 2.1 AA accessibility, and Google Calendar plus Slack integration. "
+        "Performance must be under 2 seconds. Budget is between $2,000 and $4,000 "
+        "(no more than $4,000), due no later than 20 June. Using our Figma wireframes."
+    )
+    res = analyze_request(AnalyzeRequest(request_text=msg, use_llm=False))
+    confirmed = {(it.field, (it.quote or "").lower()): it for it in res.review_items if it.status == "confirmed" and not it.negation_detected}
+
+    assert any(it.field == "features" and "2fa" in (it.quote or "").lower() for it in res.review_items if it.status == "confirmed")
+    assert any(it.field == "features" and "gdpr" in (it.quote or "").lower() for it in res.review_items if it.status == "confirmed")
+    assert any(it.field == "definition_of_done" and "wcag 2.1 aa" in (it.quote or "").lower() for it in res.review_items if it.status == "confirmed")
+    assert any(it.field == "definition_of_done" and "under 2 seconds" in (it.quote or "").lower() for it in res.review_items if it.status == "confirmed")
+    assert any(it.field == "integrations" and "google calendar" in (it.quote or "").lower() for it in res.review_items if it.status == "confirmed")
+    assert any(it.field == "integrations" and "slack" in (it.quote or "").lower() for it in res.review_items if it.status == "confirmed")
+    assert any(it.field == "visual_style" and "figma" in (it.quote or "").lower() for it in res.review_items if it.status == "confirmed")
+    # Quantitative bounds ("no more than $4,000", "no later than 20 June") NEVER marked negated/excluded
+    bud = next(it for it in res.review_items if it.field == "budget" and it.status == "confirmed")
+    assert bud.negation_detected is False and bud.normalized_value == 2000.0
+    dl = next(it for it in res.review_items if it.field == "deadline" and it.status == "confirmed")
+    assert dl.negation_detected is False and "june" in (dl.quote or "").lower()
+    # Vague security & accessibility phrasing triggers targeted questions
+    r_vague = analyze_request(AnalyzeRequest(request_text="Build an app with bank-grade security and full accessibility. Our budget is TBD.", use_llm=False))
+    q_txt = " ".join(q.question.lower() for q in r_vague.questions)
+    assert "wcag" in q_txt and ("2fa" in q_txt or "security" in q_txt) and any(it.field == "budget" and it.status == "unclear" for it in r_vague.review_items)
 
 
+def test_general_trailing_negations_transitions_and_replace_mode_pages():
+    base = analyze_request(
+        AnalyzeRequest(
+            request_text=(
+                "Build a SaaS web app in WordPress with Home, About, Projects, and Contact pages, "
+                "HubSpot integration, and 2 rounds of revisions. Launch by 20 May. Budget is $1,000."
+            ),
+            use_llm=False,
+        )
+    )
+    brief_payload = [bf.model_dump() for bf in base.brief]
+    tr_payload = [tr.model_dump() for tr in base.traceability]
+
+    # 1. Trailing passive removal + "switch from X to Y" + "Y instead of X" + "from $1,000 to $1,500"
+    reply_trans = (
+        "Update the web app: Contact is no longer needed. Switch from WordPress to React, "
+        "use Calendly instead of HubSpot, and move budget from $1,000 to $1,500."
+    )
+    r1 = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": brief_payload,
+            "baseline_requirements": tr_payload,
+            "new_message": reply_trans,
+            "brief_version": "v1",
+            "reply_mode": "incremental",
+        },
+    )
+    assert r1.status_code == 200
+    items1 = r1.json()["items"]
+    assert all(it["change_label"] == "Unchanged" for it in items1 if it["field"] == "project_type")
+    assert any(it["change_label"] == "Removed" and it["field"] == "pages_or_scope" and "contact" in (it["previous_requirement"] or "").lower() for it in items1)
+    plat_items = [it for it in items1 if it["field"] == "platform_or_stack"]
+    assert len(plat_items) == 1 and plat_items[0]["change_label"] == "Modified" and "react" in plat_items[0]["quote"].lower()
+    bud_items = [it for it in items1 if it["field"] == "budget"]
+    assert len(bud_items) == 1 and bud_items[0]["change_label"] == "Modified" and "$1,500" in bud_items[0]["quote"]
+    assert any(it["change_label"] == "Removed" and it["field"] == "integrations" and "hubspot" in (it["previous_requirement"] or "").lower() for it in items1)
+    assert any(it["change_label"] == "Added" and it["field"] == "integrations" and "calendly" in it["quote"].lower() for it in items1)
+
+    # 2. Replace mode with partial page list omits baseline pages -> flags Projects & Contact Removed
+    r2 = client.post(
+        "/api/v1/scope-check",
+        json={
+            "confirmed_brief": brief_payload,
+            "baseline_requirements": tr_payload,
+            "new_message": "Only need Home, About, and Blog pages in React, budget $1,000, launch by 20 May.",
+            "brief_version": "v1",
+            "reply_mode": "replace",
+        },
+    )
+    assert r2.status_code == 200
+    items2 = r2.json()["items"]
+    rem_pages = [it["previous_requirement"].lower() for it in items2 if it["change_label"] == "Removed" and it["field"] == "pages_or_scope"]
+    assert any("projects" in p for p in rem_pages) and any("contact" in p for p in rem_pages)
+    assert any(it["change_label"] == "Added" and it["field"] == "pages_or_scope" and "blog" in (it["updated_requirement"] or "").lower() for it in items2)
+
+
+def test_general_llm_reconciliation_blocks_resurrection_context_and_override(monkeypatch):
+    import app.llm_adapter as la
+
+    msg = (
+        "We run a dental clinic. Build a 5-page website. Wait—no, make it 8 pages. "
+        "We are not sure whether 2FA is required yet, and no blog needed."
+    )
+
+    def bad_mock_groq(req_text, rep_text=None, replies_list=None, deadline_monotonic=None):
+        env = la.LLMExtractionEnvelope.model_validate({
+            "items": [
+                # Incorrectly treats background context as project_type
+                {"category": "deliverable", "field": "project_type", "status": "confirmed", "quote": "dental clinic", "reason_code": "explicit", "cue_word": None},
+                # Incorrectly resurrects retracted/superseded 5-page quote
+                {"category": "deliverable", "field": "pages_or_scope", "status": "confirmed", "quote": "5-page", "reason_code": "explicit", "cue_word": None},
+                # Incorrectly marks hedged 2FA as confirmed
+                {"category": "feature", "field": "features", "status": "confirmed", "quote": "2FA", "reason_code": "explicit", "cue_word": None},
+                # Incorrectly marks negated blog as confirmed
+                {"category": "feature", "field": "features", "status": "confirmed", "quote": "blog", "reason_code": "explicit", "cue_word": None},
+            ]
+        })
+        return env.items, True, "openai/gpt-oss-20b", None, None
+
+    monkeypatch.setenv("LLM_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_fake_general_key")
+    monkeypatch.setattr("app.analyzer.extract_with_groq", bad_mock_groq)
+    res = analyze_request(AnalyzeRequest(request_text=msg, use_llm=True))
+
+    # Retracted 5-page was NOT resurrected into confirmed scope or conflicts
+    assert res.conflicts == []
+    pages_bf = next(bf for bf in res.brief if bf.field == "pages_or_scope")
+    assert "8 pages" in pages_bf.value and "5-page" not in pages_bf.value
+    # Background context "dental clinic" did NOT become confirmed project_type
+    pt_bf = next(bf for bf in res.brief if bf.field == "project_type")
+    assert "dental clinic" not in pt_bf.value.lower()
+    # Hedged 2FA and negated blog NEVER became confirmed despite LLM claiming confirmed
+    feat_bf = next(bf for bf in res.brief if bf.field == "features")
+    assert feat_bf.status != "confirmed"
+    tfa = next(it for it in res.review_items if it.field == "features" and "2fa" in (it.quote or "").lower())
+    assert tfa.status == "unclear" and tfa.reason_code == "hedged"
+    blog = next(it for it in res.review_items if it.field == "features" and "blog" in (it.quote or "").lower())
+    assert blog.status == "unclear" and blog.negation_detected is True
 

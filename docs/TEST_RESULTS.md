@@ -1,10 +1,10 @@
 # BriefReady Test Results & Benchmark Report
 
-- **Date:** 2026-12-14
-- **Tested Commit:** `993fe74` (code & browser suites) + Stage 6 test additions
+- **Date:** 2026-12-15
+- **Tested Revision:** `d19a8d0` + local uncommitted audit/fix changes (not yet committed, pushed, or deployed)
 - **Commands & Counts:**
-  - `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` -> **71 / 71 passed**
-  - `node tests\frontend\run_unit_tests.mjs` -> **12 / 12 passed**
+  - `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` -> **79 / 79 passed**
+  - `node tests\frontend\run_unit_tests.mjs` -> **14 / 14 passed**
   - `npm.cmd run build --prefix frontend` (`tsc -b && vite build`) -> **PASS** (0 TypeScript errors, bundle built)
   - `backend\.venv\Scripts\python.exe tests\browser\cdp_verify_stage0.py` -> **PASS**
   - `backend\.venv\Scripts\python.exe tests\browser\cdp_verify_stage1.py` -> **PASS**
@@ -37,13 +37,16 @@
 | `test_stage6_basic_mode_extracts_all_six_rule_categories` | pytest | Budget, date, page count, platform, revisions, vague phrase in Basic mode | All 6 categories extracted accurately | Confirmed 5 fields + unclear `visual_style` | **PASS** |
 | `test_stage6_readiness_six_sample_comparison_no_double_counting` | pytest | 6 sample briefs | `Clear >= 80`, `Vague < 50`, 9 core weights sum to 100 without double-counting | `sum == 100`, monotonic ordering | **PASS** |
 | `test_stage6_unrelated_statements_never_produce_conflicts` | pytest | Distinct deliverables (website vs mobile app) | 0 conflicts | `res.conflicts == []` | **PASS** |
-| `export_import_round_trip` & `export_bundle_strips_secrets` | frontend unit | Project bundle + `apiKey: "gsk_supersecret"` | Schema v1 round-trip intact; secrets stripped | Secret absent; project fields restored | **PASS** |
+| `test_round3_fix_dental_clinic_workflow`, `test_round3_fix_ecommerce_clothing_workflow`, `test_round3_fix_portfolio_scope_change_workflow`, `test_round3_fix_scope_check_edge_cases`, `test_round3_fix_llm_coercion_performance_and_portfolio_scope` | pytest | Dental clinic, e-commerce performance/tentative scope, portfolio page add/remove/budget, scope edge cases & LLM overrides | Accurate page classification, performance separation, exact portfolio diffs, LLM coercion safety | All 5 regression suites passed | **PASS** |
+| `test_general_categories_security_a11y_integrations_pricing_and_non_exclusion_idioms`, `test_general_trailing_negations_transitions_and_replace_mode_pages`, `test_general_llm_reconciliation_blocks_resurrection_context_and_override` | pytest | Security/a11y/integrations, non-exclusion idioms (`no later than`), transitions, replace-mode removals, LLM anti-resurrection | Confirmed idioms, exact page transitions/removals, retracted claims blocked | All 3 generalized logic suites passed | **PASS** |
+| `export_import_round_trip` & `export_bundle_strips_secrets` | frontend unit | Project bundle + `apiKey: "gsk_EXAMPLE_NOT_A_REAL_KEY"` | Schema v1 round-trip intact; secrets stripped | Secret absent; project fields restored | **PASS** |
 | `malformed_wrong_version_oversized_rejected` & `duplicate_project_handling_never_overwrites` | frontend unit | Corrupt JSON, wrong version, >5 MB, duplicate IDs | Rejected without touching data; `keep_copy` / `skip` never overwrite | All assertions passed | **PASS** |
 | `storage_unavailable_and_quota_exceeded_safe` & `stage6_corrupted_storage_does_not_crash_export_import` | frontend unit | Throwing `QuotaExceededError` & corrupt JSON store | Graceful `{ok: false, quotaExceeded: true}` and non-crashing error | All assertions passed | **PASS** |
 | `markdown_export_contains_provider_readiness_history_approvals_estimates_and_verified_quotes_only` | frontend unit | Analyzed project with verified & unverified quotes + scope approvals | Includes title, provider, readiness, verified quotes only, risks, questions, history, approvals, `"estimate"` | All assertions passed | **PASS** |
 | `approved_scope_change_updates_brief_while_rejected_does_not` | frontend unit | 1 Approved + 1 Rejected scope change | Approved updates brief; Rejected stays in history only | Brief deadline updated; blog omitted | **PASS** |
 | `readiness_recalculates_after_approved_scope_change_and_keeps_questions_high_first` | frontend unit | Approved budget scope change + mixed priority questions | Readiness recalculates; questions High->Medium->Low | Score updated; High before Low | **PASS** |
 | `stage6_copy_all_questions_and_markdown_keep_high_priority_first` & `stage6_approval_request_message_includes_estimate_label` & `stage6_six_sample_presets_match_required_labels` | frontend unit | Ranked questions, scope item, `SAMPLE_PRESETS` | High-first text, `(estimate)` tag, exact 6 sample labels | All assertions passed | **PASS** |
+| `round3_fix_portfolio_page_scope_and_traceability_history` & `general_consecutive_replies_replacement_and_partial_approvals` | frontend unit | Multi-page portfolio changes, consecutive replies, replace-mode omissions, partial approvals | Portfolio preserved, `Added`/`Removed` pages, pending items kept after partial approval | All assertions passed | **PASS** |
 | `cdp_verify_stage0.py` | browser (CDP) | Fabricated Groq quote on built SPA (CSP active) | Assumption badge, `"quote not verified"`, fake quote absent from DOM | `hasFakeQuoteInDom: false`, `reviewCardCount: 1` | **PASS** |
 | `cdp_verify_stage1.py` | browser (CDP) | Lock baseline -> scope check -> Approve 1, Reject 1 -> reload | Approved updates brief, Rejected stays in history, survives reload | `pressedStates: ["Approved", "Rejected"]` | **PASS** |
 | `cdp_verify_stage2.py` | browser (CDP) | `Contradictory requirements` sample in Basic mode | High risks visible; Medium/Low collapsed (`aria-expanded="false"`); side-by-side conflicts; disclaimer | All checks passed | **PASS** |
@@ -68,11 +71,11 @@ Comparison between the existing 9-field weighted Readiness Score (`compute_readi
 
 ## 3. Deterministic Rule-Engine Benchmark (`scripts/benchmark.py`)
 
-Measured across 64 requests (`use_llm=False`, offline, commit `993fe74`, 2026-12-14):
+Measured across 64 requests (`use_llm=False`, offline, local working tree on `d19a8d0`, 2026-12-15):
 
 - **Untraceable Confirmed/Unclear items across all 64 requests:** **0**
 - **Combined Vague / Missing recall:** **118 / 120 (98.3%)**
-- **30-Request Set (`requests_30.json`):** **184 / 187 (98.4%)** accuracy, **74 / 76 (97.4%)** vague/missing recall, avg **1.7 ms** / max **14.3 ms**
-- **Unseen 10-Request Set (`unseen_10.json`):** **58 / 60 (96.7%)** accuracy, **25 / 25 (100.0%)** vague/missing recall, avg **1.4 ms** / max **2.8 ms**
+- **30-Request Set (`requests_30.json`):** **185 / 187 (98.9%)** accuracy, **74 / 76 (97.4%)** vague/missing recall, avg **2.0 ms** / max **19.6 ms**
+- **Unseen 10-Request Set (`unseen_10.json`):** **58 / 60 (96.7%)** accuracy, **25 / 25 (100.0%)** vague/missing recall, avg **1.6 ms** / max **2.9 ms**
 - **Self-Corrections Set (`corrections_set.json`):** **11 / 11 (100.0%)** accuracy, **3 / 3 (100.0%)** superseded recall
 - **Follow-Up Set (`followup_20.json`):** **71 / 71 (100.0%)** accuracy, **17 / 17 (100.0%)** vague/missing recall, **6 / 6 (100.0%)** superseded recall
