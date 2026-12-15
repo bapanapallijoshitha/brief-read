@@ -1,305 +1,267 @@
 # BriefReady
 
-**Turn messy client messages into verified project briefs. Identify risks, clarify requirements, and control scope changes.**
+**Turn unstructured client messages into evidence-backed project briefs. Surface risks, prioritise clarification questions, and control scope changes before and during delivery.**
 
-BriefReady helps freelancers, developers, agencies and project teams understand exactly what a client is asking for before starting work.
+BriefReady helps freelancers, developers, and small product teams understand what a client explicitly requested before quoting or writing code.
 
-Paste a client's message and BriefReady extracts requirements, checks evidence, identifies missing information and generates clarification questions. When the client changes their mind, it compares the new reply with the original brief and lets you decide which changes to accept.
+Paste a client message to extract structured requirements, verify every claim against exact client quotes, detect missing decisions or contradictions, and generate ready-to-send clarification questions. When a client sends a follow-up reply, BriefReady compares it against the baseline scope and lets you approve or reject each change individually.
 
-- **Live App:** https://briefready-jmpz.onrender.com/
-- **GitHub:** https://github.com/bapanapallijoshitha/brief-read
+- **Live Application:** https://briefready-jmpz.onrender.com/
+- **GitHub Repository:** https://github.com/bapanapallijoshitha/brief-read
 
-*Free hosting: the first request after inactivity may take up to a minute.*
-
----
-
-## The Problem
-
-Client requests are often incomplete, unclear or constantly changing.
-
-A client might ask for a website without specifying:
-- Exactly which pages are required.
-- The project deadline.
-- The budget.
-- Required features and deliverables.
-- Revision limits.
-
-Later, the client may introduce new requirements without clearly explaining how they affect the original agreement.
-
-This can lead to misunderstandings, unexpected work and scope creep.
-
-## What BriefReady Does
-
-BriefReady turns unstructured client messages into structured, evidence-backed project information.
-
-It identifies:
-
-- **Confirmed:** Requirements supported by the client's exact words.
-- **Unclear:** Information that needs clarification.
-- **Missing:** Important details the client has not provided.
-- **Assumption:** Details whose quote could not be verified (`quote not verified`) and must not be treated as confirmed requirements.
-
-Every confirmed requirement includes supporting text from the original message. Users can inspect the evidence and see the corresponding quote highlighted.
-
-BriefReady does not treat assumptions as confirmed client instructions.
+*Note: Hosted on Render Free Tier — the first request after inactivity may take `20–60s` while the container wakes.*
 
 ---
 
-## Core Features — Three Round 3 Improvements
+## 1. The Problem
 
-### 1. Smart Requirement Intelligence
+Client inquiries arrive as messy emails or chat threads rather than structured specifications. A client may ask for *"a modern website quickly"* without specifying:
+- Exact pages, screens, or functional deliverables.
+- Target calendar deadline or realistic schedule.
+- Numeric budget or currency.
+- Content ownership, design references, and included revision rounds.
 
-Extracts project requirements from unstructured client messages and checks each requirement against the original text in Python code (`backend/app/quote_verifier.py`), ignoring model-supplied `verified` flags.
-
-- Identifies `Confirmed`, `Unclear`, `Missing` and `Assumption` information.
-- Provides supporting client quotes for extracted requirements (fuzzy fallback never marks `Confirmed`).
-- Highlights the original text when a requirement is selected (`quote not verified` items withheld from Brief and DOM).
-- Helps users distinguish actual client instructions from assumptions.
-
-### 2. Intelligent Risk and Clarification Engine
-
-Identifies potential project risks and generates prioritised questions to resolve missing or unclear information.
-
-- Detects vague requirements and side-by-side conflicting instructions (`Statement A` vs `Statement B`).
-- Identifies missing deadlines, budgets, deliverables and 4-state revision limits (`explicit_cap`, `unlimited`, `ambiguous`, `not_mentioned`).
-- Highlights High/Critical risks upfront while collapsing Medium/Low risks behind accessible toggles (`aria-expanded`).
-- Generates High-priority-first questions (`Copy all` & Markdown) and computes **Project Readiness** (`0–100`) with a decision-support disclaimer.
-
-### 3. Scope Change Management
-
-Compares a client's follow-up reply against the original project brief to identify and manage scope changes.
-
-**Two comparison modes:**
-- **Adds to the original:** Identifies changes introduced by a new reply while retaining the original scope (default).
-- **Replaces the full scope:** Compares the new reply as a replacement for the previous scope (flagging omissions as `Removed` needing review).
-
-**Five change classifications:**
-- **Added:** A new requirement introduced by the client.
-- **Modified:** An existing requirement has changed (old value struck through, new value highlighted).
-- **Removed:** An existing requirement has been removed.
-- **Unchanged:** An existing requirement remains the same.
-- **Unclear change:** The client's wording is ambiguous or does not clearly establish a change.
-
-**Individual change decisions:**
-
-Each actionable change (`Added`, `Modified`, `Removed`, or `Unclear change`) starts with a **Pending** status.
-
-Users can individually set each item to:
-- **Approved:** Accept the proposed change into the working project brief.
-- **Rejected:** Exclude the proposed change from the working brief.
-- **Pending:** Keep the change awaiting a decision (with **Copy approval request** available).
-
-Only **Approved** changes are applied to the working project brief, and Project Readiness is recalculated after approved changes.
-
-Pending and Rejected changes do not alter the working brief. Decisions and change records are retained in **Complete Change History** with timestamps. Unchanged items are recorded in the history without requiring approval.
-
-Supporting client quotes and impact notes labelled **`estimate`** help users review changes before making decisions. This ensures that AI-detected changes do not automatically become accepted project requirements.
+Later in the project, follow-up messages often add requests or alter constraints informally. Treating assumptions or vague messages as agreed scope leads to unpaid rework, missed deadlines, and scope creep disputes.
 
 ---
 
-## Try BriefReady in 1 Minute
+## 2. What BriefReady Does
 
-1. Open the application.
-2. Select a sample client message, such as **Missing budget**.
-3. Analyse the message and review the extracted requirements.
-4. Examine Confirmed, Unclear, Missing and Assumption items.
-5. Select a requirement to inspect its supporting client quote.
-6. Review identified risks and suggested clarification questions.
-7. Try **Scope-creep reply** (loads a full scope-change example) or lock your brief in **Brief** and add a follow-up reply under **Scope**.
-8. Review detected changes and individually mark them **Approved** or **Rejected**.
-9. Check the updated brief and **Complete Change History**.
+BriefReady turns raw client messages and up to three follow-up replies into structured, reviewable project outputs while preserving exact traceability to client wording:
 
-**No sign-up or API key is required to try the application.**
+- **Confirmed:** Requirements backed by an explicit, code-verified verbatim quote from the client's message.
+- **Unclear:** Vague, hedged, or negated wording (`"modern"`, `"ASAP"`, `"maybe a blog"`) flagged with the client's phrase so you can clarify before quoting.
+- **Missing:** Expected brief fields (`Budget`, `Deadline`, `Revision rounds`, `Definition of done`, etc.) not yet stated by the client — kept as **To be confirmed** rather than guessed.
+- **Assumption:** AI-extracted claims whose quote could not be verified (`quote not verified`) — withheld from the confirmed Brief and transcript highlights so invented requirements never pass as client instructions.
 
 ---
 
-## Technology Stack
+## 3. Core Round 3 Improvements
 
-| Component | Technology |
+### Improvement 1: Smart Requirement Intelligence
+
+Extracts structured requirements (project type, pages/scope, features, platform/stack, visual style, deadlines, budgets, content ownership, revisions, integrations, and definition of done) and validates every item in Python (`backend/app/quote_verifier.py`).
+
+- **Code-Verified Evidence:** Ignores any model-supplied `verified` flag. Every `Confirmed` or `Unclear` item is matched in code against a single source message.
+- **Strict Verification Rules:** Exact NFKC matches retain exact character spans for bidirectional highlighting in the transcript. Bounded fuzzy matching requires identical digits, currency markers, and date tokens and can never produce `Confirmed` (downgraded to `Unclear`).
+- **No Unverified Quotes in Briefs:** Any unverified AI claim becomes **Assumption** (`"quote not verified"`) with its unverified quote removed from the Brief and DOM.
+- **Honest Normalisation:** Currency is never guessed on bare numbers (`50k` stays currency-unspecified), unanchored relative dates (`"next Friday"`) display `"date not resolved"`, and stable requirement IDs (`REQ-001`…) persist across edits and replies.
+
+### Improvement 2: Intelligent Risk and Clarification Engine
+
+Inspects extracted requirements for omissions, ambiguity, and contradictions, then prioritises what to ask the client next.
+
+- **Risk Detection:** Flags missing budgets, missing or vague deadlines, unspecified deliverables, vague visual/performance expectations, contradictions (`Statement A` vs `Statement B` shown side by side on desktop and stacked on mobile), and revision risks across a **4-state revision policy** (`explicit_cap`, `unlimited`, `ambiguous`, `not_mentioned`).
+- **Accessible Priority Grouping:** Critical/High risks are expanded by default; Medium and Low risks start collapsed behind `aria-expanded` toggles with distinct non-critical styling for Low risks.
+- **High-Priority-First Questions:** Clarification questions include one-line *"Why it matters"* notes and ready-to-send phrasing, ordered **High priority first** across the UI, **Copy all**, and Markdown export.
+- **Project Readiness (`0–100`):** Weighted 9-field readiness score with per-field breakdown, readiness tier labels (`80–100`, `50–79`, `0–49`), recalculation after approved scope changes, and the disclaimer *"Decision-support indicator, not a guarantee that a project is safe to accept."*
+
+### Improvement 3: Scope Change Management
+
+Compares follow-up client replies against the locked baseline (or active working brief) via `/api/v1/scope-check` (and `/api/scope-check`).
+
+- **Two Comparison Modes:**
+  - **Adds to the original (`incremental`, default):** Evaluates new requests while keeping unmentioned baseline items `Unchanged` unless explicitly removed.
+  - **Replaces the full scope (`replace`):** Treats the message as a complete replacement spec and flags baseline items omitted from the replacement as `Removed` (`needs your review`).
+- **Five Change Classifications:**
+  - **Added:** New page, deliverable, or feature not present in the baseline.
+  - **Modified:** Updated existing constraint or deliverable (old value struck through, new value highlighted).
+  - **Removed:** Explicit cancellation or replacement omission, retaining the original baseline value and removal evidence.
+  - **Unchanged:** Reply statement that aligns with the agreed baseline.
+  - **Unclear change:** Hedged, ambiguous, or contradictory change phrasing requiring clarification before acceptance.
+- **Decision & Brief Control Workflow:**
+  - **Actionable vs Unchanged items:** Only actionable changes (`Added`, `Modified`, `Removed`, `Unclear change`) start with a **Pending** status for review; **Unchanged** items are recorded in history as confirmations and do not require approval.
+  - **Per-Item Decisions:** Review each actionable change individually as **Pending**, **Approved**, or **Rejected** (persisted in `localStorage` with timestamps), and use **Copy approval request** on pending items.
+  - **Safe Brief & Readiness Updates:** Only **Approved** changes update the working Brief and recalculate **Project Readiness** (`Pending` and `Rejected` changes remain excluded from the working Brief and stay logged in **Complete Change History**).
+  - **Evidence & Impact Notes:** Every item keeps its supporting client quote alongside deliverables, budget, and timeline impact notes explicitly labelled **`estimate`**.
+
+---
+
+## 4. Try BriefReady in 1 Minute
+
+1. Open the app (`https://briefready-jmpz.onrender.com/` or `http://localhost:5173` locally).
+2. Click one of the six built-in sample buttons, such as **Missing budget** or **Contradictory requirements**.
+3. Review the extracted **Review** cards (`Confirmed`, `Unclear`, `Missing`, `Assumption`) and click a requirement to highlight its supporting quote in the original message.
+4. Check the **Risk** tab (High risks open, Medium/Low collapsed) and **Questions** tab (High-priority questions first).
+5. Open **Brief** and lock a baseline, then click **Scope-creep reply** (or switch to **Scope** and paste a follow-up reply in either comparison mode).
+6. Mark one detected change **Approved** and another **Rejected**, then inspect **Brief** and **Complete Change History** to confirm only the approved change updated the working brief.
+7. Reload the page to confirm `localStorage` persistence, or open **Dashboard** to export a JSON backup.
+
+*No account, sign-up, or API key is required.*
+
+---
+
+## 5. Architecture & Technology Stack
+
+BriefReady runs as a stateless, single-service web application serving a built React SPA and FastAPI API from one origin:
+
+```text
+Browser (React 19 + TypeScript + Vite 6)
+  - App.tsx, WorkspacePanels.tsx, ProjectDashboard.tsx, storage.ts
+  - Local persistence only (localStorage + JSON export/import; no server DB)
+          |
+          | Same-origin JSON (/health, /api/analyze, /api/recompute,
+          |                   /api/v1/scope-check, /api/scope-check)
+          v
+FastAPI Backend (backend/app/main.py)
+  - Security headers (CSP, X-Frame-Options, nosniff, Referrer-Policy) & 60/min IP rate limit
+  - normalizer.py + preprocessor.py  (offsets, currency/date normalisation, language notice)
+  - rule_engine.py + lexicon.py      (deterministic Basic mode rules)
+  - llm_adapter.py                   (PII redaction, Groq -> Gemini -> Basic, 20s budget)
+  - quote_verifier.py                (verbatim + strict fuzzy verification)
+  - conflict_detector.py + intelligence.py + scope_checker.py
+```
+
+| Layer | Technology |
 |---|---|
-| Frontend | React 19, TypeScript, Vite 6 |
-| Backend | Python 3.12+, FastAPI, Pydantic v2 |
-| AI providers | Groq (`openai/gpt-oss-20b` primary) and Google Gemini (`gemini-3.6-flash` / `gemini-3.8-flash` secondary) |
-| AI communication | `httpx` (Groq REST API) & `google-genai` SDK (Gemini) |
-| Testing | Pytest (`79/79`), Node frontend unit runner (`14/14`), Headless Chrome CDP (`6/6`) |
-| Deployment | Docker, Render Free Tier (single-service SPA + API) |
-| Storage | Browser `localStorage` + Schema-v1 JSON export/import |
-
-### AI Provider and Fallback System
-
-BriefReady supports Groq (primary) and Gemini (secondary fallback) for AI-powered analysis, bounded by a **20-second total cross-provider budget** (`10s` Groq HTTP timeout, `12s` Gemini timeout with `10s` floor, and `1` retry on invalid JSON).
-
-When AI providers are unavailable, disabled or fail within the configured fallback time, BriefReady automatically switches to its built-in **Basic mode**:
-- Uses deterministic rules (`backend/app/rule_engine.py`, `backend/app/lexicon.py`) instead of AI.
-- Keeps the main application features available without any API keys.
-- Displays the badge: **`Basic mode: lower accuracy`**.
-- Produces simpler results than AI-powered analysis.
-
-Users can also check **Do not send to AI** to run strictly in Basic mode.
+| Frontend | React 19, TypeScript, Vite 6, custom accessible UI primitives (`lucide-react`) |
+| Backend | Python 3.12+, FastAPI, Pydantic v2, Uvicorn |
+| AI Providers | Groq (`openai/gpt-oss-20b` via `httpx`) primary; Google Gemini (`gemini-3.6-flash` / `gemini-3.8-flash` via `google-genai`) secondary |
+| Persistence | Browser `localStorage` + schema-versioned (`schema_version: 1`) JSON export/import |
+| Hosting | Single Docker container on Render Free Tier |
 
 ---
 
-## Run Locally
+## 6. AI Providers & Basic Mode Fallback
 
-### Requirements
+When server API keys are configured and **Do not send to AI** is unchecked:
+1. **Groq** runs first (`10s` HTTP timeout).
+2. On failure or after `1` retry for invalid JSON (`bad_json`), **Google Gemini** runs as secondary fallback (`12s` request timeout, `10s` server deadline floor), checking `GEMINI_FALLBACK_MODEL` only if budget remains.
+3. All external AI attempts share a **20-second total budget** (`TOTAL_LLM_BUDGET_SECONDS`).
 
-- Python 3.12+ (tested locally on Python 3.14.6; Docker image uses `python:3.12-slim`)
-- Node.js 20+ and npm
-- Optional for browser CDP tests: Google Chrome / Chromium (`CHROME_PATH`)
+If neither provider is configured, AI fails or times out, `LLM_ENABLED=false`, or the user enables **Do not send to AI**, BriefReady switches automatically to **Basic mode**:
+- Runs purely deterministic rules (`rule_engine.py`, `lexicon.py`) with zero external AI calls.
+- Keeps all core intake, risk, clarification, scope comparison, approval, and export workflows functional.
+- Clearly shows the **`Basic mode: lower accuracy`** badge (and a provider-fallback toast when falling back during a request).
 
-### Installation
+---
 
-Clone the repository:
+## 7. Run Locally
 
-```bash
-git clone https://github.com/bapanapallijoshitha/brief-read.git
-cd brief-read
-```
+### Prerequisites
 
-Create a Python virtual environment:
+- **Python** 3.12+ (tested locally on Python 3.14.6; Docker image uses `python:3.12-slim`)
+- **Node.js** 20+ and **npm**
+- Optional for browser CDP verification scripts: Google Chrome / Chromium (`CHROME_PATH`)
 
-```bash
-python -m venv backend/.venv
-```
+### Setup & Launch
 
-Install backend dependencies:
+1. **Clone the repository:**
+   ```bash
+   git clone https://github.com/bapanapallijoshitha/brief-read.git
+   cd brief-read
+   ```
 
-**Windows:**
+2. **Create a Python virtual environment and install backend dependencies:**
+   ```bash
+   python -m venv backend/.venv
+   ```
+   **Windows (PowerShell):**
+   ```powershell
+   backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+   ```
+   **macOS / Linux:**
+   ```bash
+   backend/.venv/bin/python -m pip install -r backend/requirements.txt
+   ```
 
-```powershell
-backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
-```
+3. **Install frontend dependencies:**
+   ```bash
+   npm ci --prefix frontend
+   ```
 
-**macOS / Linux:**
+4. **Optional AI configuration (`backend/.env.example`):**
+   Copy `backend/.env.example` to `backend/.env` if you want external AI enabled (never commit `.env`):
 
-```bash
-backend/.venv/bin/python -m pip install -r backend/requirements.txt
-```
+   | Variable | Purpose | Default / Example |
+   |---|---|---|
+   | `GROQ_API_KEY` | Primary AI provider key | Optional; omitted skips Groq |
+   | `GROQ_MODEL` | Groq model identifier | `openai/gpt-oss-20b` |
+   | `GEMINI_API_KEY` | Secondary AI fallback key | Optional; omitted skips Gemini |
+   | `GEMINI_MODEL` | Primary Gemini model | `gemini-3.6-flash` |
+   | `GEMINI_FALLBACK_MODEL` | Secondary Gemini model | `gemini-3.8-flash` |
+   | `LLM_ENABLED` | Enable/disable AI calls | `true` (`false` forces Basic mode) |
+   | `TRUST_PROXY` | Read client IP from `X-Forwarded-For` | `false` locally / `true` in `render.yaml` |
+   | `ALLOWED_ORIGINS` | Allowed CORS origins | `http://localhost:5173,http://127.0.0.1:5173` |
 
-Install frontend dependencies:
+   Without API keys, the app runs out of the box in **Basic mode**.
 
-```bash
-npm ci --prefix frontend
-```
+5. **Start both servers (`backend :8000` + `frontend :5173`):**
+   **Windows (PowerShell):**
+   ```powershell
+   backend\.venv\Scripts\python.exe dev.py
+   ```
+   **macOS / Linux:**
+   ```bash
+   backend/.venv/bin/python dev.py
+   ```
+   Open `http://localhost:5173`.
 
-Start the application:
+---
 
-**Windows:**
+## 8. Testing & Verification
 
-```powershell
-backend\.venv\Scripts\python.exe dev.py
-```
+All metrics below match the committed verification report in [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) (revision `f86feda`):
 
-**macOS / Linux:**
-
-```bash
-backend/.venv/bin/python dev.py
-```
-
-Open: `http://localhost:5173`
-
-### Optional AI Configuration (`backend/.env.example`)
-
-Copy `backend/.env.example` to `backend/.env` and add your keys if desired (never commit `.env`):
-
-| Variable | Purpose | Default / Notes |
+| Verification Suite | Outcome | Command |
 |---|---|---|
-| `GROQ_API_KEY` | Primary AI provider key | Optional; omitted -> skips Groq |
-| `GROQ_MODEL` | Groq model identifier | `openai/gpt-oss-20b` |
-| `GEMINI_API_KEY` | Secondary AI fallback key | Optional; omitted -> skips Gemini |
-| `GEMINI_MODEL` | Primary Gemini model | `gemini-3.6-flash` |
-| `GEMINI_FALLBACK_MODEL` | Secondary Gemini model | `gemini-3.8-flash` |
-| `LLM_ENABLED` | Global AI toggle | `true` (`false` forces Basic mode) |
-| `TRUST_PROXY` | Use `X-Forwarded-For` for rate limits | `false` locally / `true` in `render.yaml` |
-| `ALLOWED_ORIGINS` | CORS origin allowlist | `http://localhost:5173,http://127.0.0.1:5173` |
+| Backend automated test suite (Pytest, offline + mocked Groq/Gemini + multilingual) | **79 / 79 passed** | `backend/.venv/Scripts/python.exe -m pytest backend/tests -v` |
+| Frontend unit test suite (storage, import/export, approvals, scope diff, Markdown) | **14 / 14 passed** | `node tests/frontend/run_unit_tests.mjs` |
+| TypeScript check & Vite production bundle (`tsc -b && vite build`) | **PASS** | `npm run build --prefix frontend` |
+| Headless Chrome CDP browser automation (`stage0`, `stage1`, `stage2`, `stage3`, `stage5`, `stage6_reliability`) | **6 / 6 scripts passed** (Stage 6 includes **12 / 12** reliability checks) | `backend/.venv/Scripts/python.exe tests/browser/cdp_verify_stage*.py` |
+| Deterministic 64-request accuracy benchmark (Basic mode) | **185/187 (98.9%)** on `requests_30.json`, **118/120 (98.3%)** combined vague/missing recall, **0** untraceable items | `backend/.venv/Scripts/python.exe scripts/benchmark.py` (writes to stdout; pass `--output <path>` to save a file) |
 
-Without API keys, the application runs cleanly in Basic mode.
+*Note on GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)): CI runs `pytest`, `node tests/frontend/run_unit_tests.mjs`, `npm run build --prefix frontend`, and Playwright smoke (`scripts/pw_smoke.mjs`) on push and pull requests.*
 
----
-
-## Testing and Verification
-
-BriefReady includes backend, frontend and browser-level verification.
-
-| Test category | Verified result | Command |
-|---|---:|---|
-| Backend tests (Pytest) | **79 / 79** | `backend/.venv/Scripts/python.exe -m pytest backend/tests -v` |
-| Frontend unit tests | **14 / 14** | `node tests/frontend/run_unit_tests.mjs` |
-| TypeScript check & Vite build | **PASS** | `npm run build --prefix frontend` |
-| Headless Chrome CDP verification scripts | **6 / 6** (`12 / 12` reliability checks) | `tests/browser/cdp_verify_stage{0,1,2,3,5,6_reliability}.py` |
-| Deterministic 64-request benchmark | **185/187 (98.9%)** accuracy, **118/120 (98.3%)** recall, **0** untraceable | `backend/.venv/Scripts/python.exe scripts/benchmark.py` (prints to stdout; optional `--output <path>`) |
-
-### Verified Workflows
-
-- Requirement extraction and evidence traceability (`QuoteVerifier`).
-- Incremental (`Adds to the original`) and full-replacement (`Replaces the full scope`) comparisons.
-- `Added`, `Modified`, `Removed`, `Unchanged` and `Unclear change` classifications.
-- Individual `Pending` / `Approved` / `Rejected` decisions persisted in `localStorage`.
-- Approved changes updating the working brief and recalculating Project Readiness.
-- Schema-v1 JSON export/import, Markdown export, Print-to-PDF (`@media print`), and Complete Change History.
-
-Detailed results: [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md).
+### Key Verified Scope-Management & End-to-End Workflows
+- Baseline brief locking, incremental (`Adds to the original`) vs full-replacement (`Replaces the full scope`) reply comparisons.
+- Multi-page `Added` / `Removed` / `Modified` / `Unchanged` / `Unclear change` classification without mistaking generic phrases like `"the website"` for a project-type change.
+- Individual `Pending`, `Approved`, and `Rejected` decisions persisted in `localStorage` across page reloads.
+- Approved changes updating the working brief and recalculating Project Readiness while `Pending` and `Rejected` changes remain excluded in history.
+- Schema-v1 JSON backup export/import (secret key stripping, `5 MB` validation cap, duplicate `Keep both`/`Skip`), `QuotaExceededError` degradation banner, Markdown export, Print-to-PDF (`@media print`), and XSS plain-text rendering.
 
 ---
 
-## Deployment on Render
+## 9. Deployment on Render
 
-The repository deploys as a single Docker Web Service configured in `Dockerfile` and `render.yaml`:
-1. Stage 1 builds `frontend/dist` (`npm ci && npm run build`).
-2. Stage 2 installs `backend/requirements.txt`, copies `backend/app` and `frontend/dist` into `/app/backend/static` (`FRONTEND_DIST_DIR=/app/backend/static`), and runs `uvicorn app.main:app --app-dir /app/backend --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers`.
-3. Configure `GROQ_API_KEY`, `GEMINI_API_KEY`, and `ALLOWED_ORIGINS` as secret environment variables in Render (`sync: false`). Health check endpoint: `/health`.
-4. **Limits & Timeouts:** Frontend fetch aborts after `65s`; backend enforces `15,000` / `10,000` character input caps and an in-memory `60 requests/min` sliding-window IP rate limit.
+BriefReady deploys as a single Docker Web Service via [Dockerfile](Dockerfile) and [render.yaml](render.yaml):
 
----
-
-## Privacy and Limitations
-
-### Data Storage
-- Projects, baselines, replies and scope history are saved in the browser using `localStorage`.
-- Data is not synchronised between devices.
-- Clearing browser data can remove saved projects.
-- Use **Export all projects (JSON)** on the Dashboard (or **Export JSON backup** in **Privacy & Data**) to keep a backup.
-
-### Privacy
-- Project information is not stored in persistent server storage (`"storage": "none"` on `/health`).
-- Email addresses and phone numbers are masked (`redact_pii_for_llm`) before AI requests; client text is never echoed in `422`/`500` errors or logs.
-- Users can enable **Do not send to AI** to stay strictly in Basic mode.
-
-### Accuracy
-- AI-generated results should be reviewed before accepting requirements or changes.
-- Basic mode has lower accuracy than AI-powered analysis.
-- Estimated effort, timeline and budget impact notes are approximate and labelled `estimate`.
-
-### Language Support
-- BriefReady is primarily calibrated for English.
-- Mixed English and Telugu/Hindi (romanised & native script) is tested using sample messages, preserves exact verbatim quotes without silent translation, emits a low-confidence notice, and marks uncertain meanings as **Unclear** or **Assumption**.
-- Wider multilingual accuracy is not claimed.
-
-### Dates and Currency
-- Unanchored relative dates such as `"next Friday"` show `"date not resolved"` rather than guessing a calendar date.
-- Bare figures such as `"50k"` leave currency unspecified rather than assuming a currency.
-
-### Hosting
-- The live application runs on Render's free tier; the first request after inactivity may take `20–60s` while the service wakes.
+1. Stage 1 (`node:22-slim`) installs frontend packages (`npm ci`) and builds `frontend/dist` (`VITE_API_BASE_URL=""` for same-origin requests).
+2. Stage 2 (`python:3.12-slim`) installs `backend/requirements.txt`, copies `backend/app` and `frontend/dist` into `/app/backend/static` (`FRONTEND_DIST_DIR=/app/backend/static`), and starts:
+   `uvicorn app.main:app --app-dir /app/backend --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers`.
+3. In Render, connect `https://github.com/bapanapallijoshitha/brief-read`, configure `GROQ_API_KEY`, `GEMINI_API_KEY`, and `ALLOWED_ORIGINS` as secret environment variables (`sync: false`), and use `/health` as the health check path.
+4. Enforced limits: `15,000` / `10,000` character input limits, `65s` frontend request timeout, `20s` cross-provider AI budget, and an in-memory `60 requests/min` IP sliding-window rate limit.
 
 ---
 
-## Project Documentation
+## 10. Privacy & Known Limitations
 
-- [docs/FEATURES.md](docs/FEATURES.md) — Complete verified feature inventory
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System architecture, provider chain, quote verification, scope diff, security
-- [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) — Measured test matrix, benchmark metrics, 6-sample readiness comparison
-- [docs/ROADMAP.md](docs/ROADMAP.md) — Product roadmap & deliberately deferred items
-- [docs/DISCLOSURE_AND_SUBMISSION.md](docs/DISCLOSURE_AND_SUBMISSION.md) — Timeline honesty, Round 2->3 fixes, plan changes, 2–3 min demo script, limitations
-- [docs/PRESENTATION.md](docs/PRESENTATION.md) — Presentation & architecture summary
-- [docs/UX_TEST_SCRIPT.md](docs/UX_TEST_SCRIPT.md) — Moderated usability test script
+- **Browser-local storage:** Projects, baselines, replies, approvals, and history are saved only in browser `localStorage` with no server database (`"storage": "none"` on `/health`).
+- **No cross-device sync:** Data does not sync between devices or browsers; clearing browser site data removes local projects unless you export a JSON backup.
+- **No encryption/account claims:** Because projects live only in browser `localStorage`, server-side encryption at rest, user accounts, and cross-device cloud backup do not exist.
+- **PII redaction before AI calls:** Email addresses and phone numbers are masked (`redact_pii_for_llm`) before sending text to Groq or Gemini; client text is omitted from `422`/`500` errors and backend logs, and **Do not send to AI** keeps analysis completely offline/server-local in Basic mode.
+- **Estimates are approximate:** Deliverable, timeline, and budget impact notes on scope changes are heuristic guidance explicitly marked **`estimate`**.
+- **Language scope:** Rules are calibrated for English; mixed English + Telugu/Hindi (romanised and native script) is tested via dedicated sample fixtures that keep exact quotes, avoid silent translation, and mark uncertain meanings `Unclear`/`Assumption` — full multilingual fluency is not claimed.
+- **Unresolved dates & currencies:** Unanchored relative dates (`"next Friday"`) show `"date not resolved"`; bare amounts (`"50k"`) leave currency unspecified rather than assuming a currency.
+- **Free hosting cold starts:** On Render Free Tier, idle containers sleep and may take `20–60s` to respond to the first request.
+- **Pending human usability sessions:** Automated accessibility and CDP checks pass; live moderated sessions with 3–5 human testers ([docs/UX_TEST_SCRIPT.md](docs/UX_TEST_SCRIPT.md)) have not yet been conducted.
 
 ---
 
-## Project Goal
+## 11. Project Documentation
 
-BriefReady aims to make client-project communication clearer and more reliable.
+- [docs/FEATURES.md](docs/FEATURES.md) — Verified feature inventory grouped by core workflow and Round 3 improvements
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Frontend/backend architecture, fallback chain, quote verifier, storage, and security
+- [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) — Full Round 3 test matrix, 6-sample Readiness comparison, and deterministic benchmark
+- [docs/ROADMAP.md](docs/ROADMAP.md) — Realistic future phases and deliberately deferred items
+- [docs/DISCLOSURE_AND_SUBMISSION.md](docs/DISCLOSURE_AND_SUBMISSION.md) — Timeline honesty, Round 2-to-3 fixes, demo script, and testing checklist
+- [docs/PRESENTATION.md](docs/PRESENTATION.md) — Concise presentation & architecture overview
+- [docs/UX_TEST_SCRIPT.md](docs/UX_TEST_SCRIPT.md) — Moderated usability test protocol
 
-It helps users understand what clients actually requested, identify what still needs clarification, and maintain control over changes throughout a project's lifecycle.
+---
+
+## 12. Project Goal
+
+BriefReady exists to make client scoping transparent and verifiable for freelancers and small teams: turn raw client messages into quote-backed briefs, ask high-impact questions early, and ensure every post-baseline scope change requires explicit user approval before entering the working brief.
 
 **Analyse requirements. Clarify expectations. Control scope.**
