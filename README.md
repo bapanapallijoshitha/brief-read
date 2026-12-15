@@ -175,7 +175,6 @@ BriefReady deploys as a single Docker Web Service via [Dockerfile](Dockerfile) a
 - [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) — Test matrix, 6-sample Readiness comparison, and benchmark metrics
 - [docs/ROADMAP.md](docs/ROADMAP.md) — Future phases and deliberately deferred items
 - [docs/DISCLOSURE_AND_SUBMISSION.md](docs/DISCLOSURE_AND_SUBMISSION.md) — Timeline honesty, Round 2-to-3 fixes, demo script, and checklist
-- [docs/PRESENTATION.md](docs/PRESENTATION.md) — Summary deck & architecture overview
 - [docs/UX_TEST_SCRIPT.md](docs/UX_TEST_SCRIPT.md) — Usability testing protocol
 
 ---

@@ -24,10 +24,10 @@ Ask each participant to think aloud on a mobile (375 px) or desktop (1366 px) sc
 
 ## Nielsen 10 Usability Heuristics Review & Fixes Applied
 
-| # | Heuristic | Finding in Before UI (`before-1366-light.png` / `before-375-light.png`) | Action Taken |
+| # | Heuristic | Finding in Before UI | Action Taken |
 | --- | --- | --- | --- |
 | 1 | Visibility of system status | Score (`32 / 100`) overshadowed the actionable summary; step state was implicit. | Added 4-step indicator (`1 Paste → 2 Review → 3 Send questions → 4 Add reply`), meaning-first headline, dynamic **Next step** bar, skeleton + progress bar. |
-| 2 | Match between system & real world | Jargon like *"quote gate"* and *"deterministic rule engine"* appeared in UI. | Replaced with plain copy (*"Every point is checked against your client's words"*, *"Basic mode (no AI)"*) documented in `docs/CONTENT_GUIDE.md`. |
+| 2 | Match between system & real world | Jargon like *"quote gate"* and *"deterministic rule engine"* appeared in UI. | Replaced with plain copy (*"Every point is checked against your client's words"*, *"Basic mode (no AI)"*). |
 | 3 | User control & freedom | No Undo on Clear all data or removed questions; unclear what stayed saved. | Added Undo toasts on question removal, item dismissal, and *Clear all data*, plus quiet *"Draft saved in this browser only"*. |
 | 4 | Consistency & standards | Two identical *"Copy questions to send"* primary buttons appeared simultaneously in Results Header and Questions tab. | Consolidated to one primary *"Copy questions to send"* per viewport region (desktop preview vs mobile sticky bottom bar). |
 | 5 | Error prevention | Self-corrections (*"No login. Wait—user accounts"*) and conflicts (*"single-page"* vs *"5 pages"*) looked Confirmed green. | Added self-correction `superseded` state, `needs_check` dashed amber styling, brief exclusion, and readiness penalty deduction. |
